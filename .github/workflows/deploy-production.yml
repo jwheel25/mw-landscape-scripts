@@ -1,0 +1,30 @@
+name: Deploy scripts to Landscape (production)
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    # Requires network access to the internal production Landscape server.
+    runs-on: self-hosted
+    # The "production" environment has a required-reviewer protection rule —
+    # this job pauses for manual approval before it runs, even though the
+    # push to main already went through a required PR review.
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r tools/requirements.txt
+
+      - name: Sync scripts to Landscape (production)
+        env:
+          LANDSCAPE_API_URI: ${{ secrets.LANDSCAPE_API_URI }}
+          LANDSCAPE_API_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
+          LANDSCAPE_API_SECRET: ${{ secrets.LANDSCAPE_API_SECRET }}
+        run: python3 tools/landscape_sync.py
