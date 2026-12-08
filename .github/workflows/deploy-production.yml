@@ -26,4 +26,5 @@ jobs:
           LANDSCAPE_API_URI: ${{ secrets.LANDSCAPE_API_URI }}
           LANDSCAPE_API_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
           LANDSCAPE_API_SECRET: ${{ secrets.LANDSCAPE_API_SECRET }}
+          TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
         run: python tools/landscape_sync.py

@@ -14,8 +14,16 @@ NOTE: this calls the Landscape API's script-profile actions
 names can vary by Landscape server version — verify against
 https://<your-landscape-server>/api/docs and adjust create_or_update_profile()
 below if your server's API differs.
+
+Secret substitution: a script may contain a token like
+__SECRET:TENABLE_LINKING_KEY__, which gets replaced with the value of the
+TENABLE_LINKING_KEY environment variable (set as a GitHub Actions secret,
+scoped per environment) before the script is pushed to Landscape. The sync
+fails if a token's environment variable isn't set, so a real secret never
+needs to be committed to this repo.
 """
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +31,21 @@ import yaml
 from landscape_api.base import API, HTTPError
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+SECRET_TOKEN_RE = re.compile(r"__SECRET:([A-Z0-9_]+)__")
+
+
+def substitute_secrets(code: str, script_path: Path) -> str:
+    def replace(match: "re.Match[str]") -> str:
+        env_var = match.group(1)
+        value = os.environ.get(env_var)
+        if value is None:
+            raise SystemExit(
+                f"ERROR: {script_path} references __SECRET:{env_var}__ but "
+                f"the {env_var} environment variable is not set."
+            )
+        return value
+
+    return SECRET_TOKEN_RE.sub(replace, code)
 
 
 def load_scripts():
@@ -44,7 +67,7 @@ def load_scripts():
 
 
 def create_or_update_profile(api: API, script_path: Path, meta: dict):
-    code = script_path.read_text()
+    code = substitute_secrets(script_path.read_text(), script_path)
     title = meta["title"]
 
     existing = api.get_script_profiles(title=title)
