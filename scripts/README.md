@@ -50,9 +50,11 @@ The script file itself must start with a shebang (`#!/bin/bash`,
 - `tools/validate_scripts.py` runs on every pull request and checks: correct
   folder/prefix match, a shebang line, and a valid metadata sidecar for every
   script (and no orphaned sidecars).
-- `tools/landscape_sync.py` runs on push to `main` (after your approval) and
-  creates/updates the matching Landscape script profile for every changed
-  script via the Landscape API.
+- `tools/landscape_sync.py` runs on push to `develop` (auto) and `main`
+  (after the `production` environment's required-reviewer approval), and
+  creates/updates the matching Landscape script profile for every enabled
+  script via the Landscape API, against that environment's own Landscape
+  server and secrets.
 
 > **Note:** `tools/landscape_sync.py` calls the Landscape API's script-profile
 > actions (`CreateScriptProfile` / `GetScriptProfiles` / `EditScriptProfile`).
@@ -60,3 +62,16 @@ The script file itself must start with a shebang (`#!/bin/bash`,
 > on this in production, diff the parameters against your server's API docs
 > at `https://<your-landscape-server>/api/docs` and adjust
 > `tools/landscape_sync.py` if needed.
+
+## Embedding secrets in a script
+
+Never hardcode a real credential in a script file. Instead, put a token like
+`__SECRET:TENABLE_LINKING_KEY__` wherever the secret belongs in the script
+body, and add a repository or environment-scoped GitHub Actions secret with
+that same name (e.g. `TENABLE_LINKING_KEY`). `tools/landscape_sync.py`
+substitutes every `__SECRET:<NAME>__` token with the matching environment
+variable at deploy time — the real value is only ever present in the copy
+pushed to Landscape, never in this repo. The sync fails loudly if a script
+references a token whose environment variable isn't set, so the deploy job
+also needs that secret added to its `env:` block in the relevant
+`deploy-*.yml` workflow.
