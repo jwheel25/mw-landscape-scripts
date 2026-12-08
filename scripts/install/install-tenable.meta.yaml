@@ -1,9 +1,8 @@
 title: "Install Tenable Nessus Agent"
 description: >
-  Downloads, installs, and links the Tenable Nessus Agent. Requires a
-  LINKING_KEY environment variable to be configured on this script directly
-  in Landscape (never committed here) — the script exits with an error if
-  it's unset.
+  Downloads, installs, and links the Tenable Nessus Agent. The linking key
+  is substituted from the TENABLE_LINKING_KEY GitHub Actions secret at
+  deploy time (see tools/landscape_sync.py) — never committed here.
 time_limit: 1800
 username: root
 tags: ["all-workstations"]

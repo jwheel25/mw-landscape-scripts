@@ -18,10 +18,10 @@ set -e
 # NOTE: The package file name is chosen during OS detection
 TENABLE_BASE_URL="https://www.tenable.com/downloads/api/v2/pages/nessus-agents/files"
 
-# Tenable linking key — supplied at run time via the LINKING_KEY environment
-# variable (set as an environment variable on this script in Landscape, not
-# committed here).
-LINKING_KEY="${LINKING_KEY:-}"
+# Tenable linking key — substituted from the TENABLE_LINKING_KEY GitHub
+# Actions secret when this script is deployed (see tools/landscape_sync.py).
+# Never commit a real key here.
+LINKING_KEY="__SECRET:TENABLE_LINKING_KEY__"
 
 # Tenable manager hostname
 MANAGER_HOST="sensor.cloud.tenable.com"
