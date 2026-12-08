@@ -14,10 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
+      # Python is installed directly on this self-hosted runner (not via
+      # actions/setup-python, which needs install/admin rights the runner
+      # service account doesn't have on Windows).
       - name: Install dependencies
         run: pip install -r tools/requirements.txt
 
