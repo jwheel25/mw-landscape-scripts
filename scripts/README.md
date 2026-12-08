@@ -60,3 +60,4 @@ The script file itself must start with a shebang (`#!/bin/bash`,
 > on this in production, diff the parameters against your server's API docs
 > at `https://<your-landscape-server>/api/docs` and adjust
 > `tools/landscape_sync.py` if needed.
+# trigger
