@@ -1,0 +1,10 @@
+title: "Install Tenable Nessus Agent"
+description: >
+  Downloads, installs, and links the Tenable Nessus Agent. Requires a
+  LINKING_KEY environment variable to be configured on this script directly
+  in Landscape (never committed here) — the script exits with an error if
+  it's unset.
+time_limit: 1800
+username: root
+tags: ["all-workstations"]
+enabled: true
