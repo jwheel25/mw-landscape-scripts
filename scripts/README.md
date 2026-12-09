@@ -65,6 +65,50 @@ The script file itself must start with a shebang (`#!/bin/bash`,
 > step in the Landscape UI (or a deliberately-written scheduled call), not
 > something this pipeline does automatically.
 
+## Attaching installer files (tar.gz, binaries, etc.)
+
+Any file named `<script-name>.<ext>` sitting next to a script is uploaded as
+a Landscape **script attachment**, delivered into the script's working
+directory on the endpoint when it runs. For example:
+
+```
+scripts/install/
+  install-warden.sh
+  install-warden.meta.yaml
+  install-warden.tar.gz        # <- uploaded as an attachment automatically
+```
+
+No extra metadata or config needed — `tools/landscape_sync.py` picks up any
+file matching that naming pattern next to a script and uploads it.
+`tools/validate_scripts.py` recognizes the same pattern, so an attachment
+doesn't need its own shebang or `.meta.yaml` sidecar (and a file that
+*doesn't* match either a script or an attachment naming pattern is flagged
+as an error instead of silently ignored).
+
+### Automatic chunking for large attachments
+
+Landscape rejects attachments over a per-file size cap. To stay under it,
+any attachment larger than 500,000 bytes (`LANDSCAPE_ATTACHMENT_CHUNK_BYTES`
+to change it) is automatically split into `<filename>.partNNN` pieces
+(zero-padded, numbered from 0) before upload — you don't need to pre-split
+anything yourself, just commit the whole file.
+
+Because the parts land in the script's working directory under those exact
+names, **the script itself needs to reassemble them before using the
+original file** — add this near the top, before anything that reads the
+attachment:
+
+```bash
+if ls -- "install-warden.tar.gz".part* >/dev/null 2>&1; then
+    cat -- "install-warden.tar.gz".part* > "install-warden.tar.gz"
+fi
+```
+
+(Zero-padded part numbers sort correctly as plain text, so the glob
+reassembles them in the right order.) If the attachment never crosses the
+size threshold, the parts never get created and that `if` is a no-op — safe
+to leave in a script unconditionally.
+
 ## Embedding secrets in a script
 
 Never hardcode a real credential in a script file. Instead, put a token like

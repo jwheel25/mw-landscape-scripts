@@ -25,10 +25,22 @@ TENABLE_LINKING_KEY environment variable (set as a GitHub Actions secret,
 scoped per environment) before the script is pushed to Landscape. The sync
 fails if a token's environment variable isn't set, so a real secret never
 needs to be committed to this repo.
+
+Attachments: any file named "<script-name>.<ext>" sitting next to a script
+(e.g. install-warden.sh + install-warden.tar.gz) is uploaded as a Landscape
+script attachment. Landscape rejects attachments over a per-file size cap,
+so any attachment larger than LANDSCAPE_ATTACHMENT_CHUNK_BYTES (default
+500,000 bytes) is split into "<name>.partNNN" pieces before upload — the
+script itself is responsible for reassembling them at runtime (see
+scripts/README.md for the reassembly snippet). Since there's no "replace
+attachment in place" API call, every sync removes and recreates the
+attachments it's about to upload (and any stale .partNNN siblings it can
+positively identify as belonging to the same source file) first.
 """
 import contextlib
 import os
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -38,6 +50,7 @@ from landscape_api.base import API, HTTPError
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 SECRET_TOKEN_RE = re.compile(r"__SECRET:([A-Z0-9_]+)__")
+ATTACHMENT_MAX_PARTS = 999
 
 
 def substitute_secrets(code: str, script_path: Path) -> str:
@@ -59,17 +72,22 @@ def load_scripts():
         if not category_dir.is_dir():
             continue
         for meta_path in sorted(category_dir.glob("*.meta.yaml")):
-            script_path = category_dir / (meta_path.name[: -len(".meta.yaml")])
+            base_name = meta_path.name[: -len(".meta.yaml")]
             # find the real script file regardless of extension
             candidates = [p for p in category_dir.iterdir()
-                          if p.stem == meta_path.name[: -len(".meta.yaml")] and p != meta_path]
+                          if p.stem == base_name and p != meta_path]
             if not candidates:
                 continue
             script_path = candidates[0]
             meta = yaml.safe_load(meta_path.read_text()) or {}
             if not meta.get("enabled", True):
                 continue
-            yield script_path, meta
+            attachment_paths = sorted(
+                p for p in category_dir.iterdir()
+                if p.name.startswith(base_name + ".")
+                and p not in (script_path, meta_path)
+            )
+            yield script_path, meta, attachment_paths
 
 
 @contextlib.contextmanager
@@ -86,7 +104,98 @@ def code_file(code: str):
         os.remove(path)
 
 
-def create_or_update_script(api: API, existing_by_title: dict, script_path: Path, meta: dict):
+@contextlib.contextmanager
+def attachment_targets(path: Path, chunk_bytes: int):
+    """Yield the list of file paths to actually upload for `path`: the file
+    itself if it fits under chunk_bytes, otherwise temp "<name>.partNNN"
+    pieces (numbered from 0, zero-padded to sort/reassemble correctly)."""
+    size = path.stat().st_size
+    if size <= chunk_bytes:
+        yield [path]
+        return
+
+    tmpdir = tempfile.mkdtemp(prefix="landscape_chunks_")
+    try:
+        chunks = []
+        with open(path, "rb") as f:
+            idx = 0
+            while True:
+                data = f.read(chunk_bytes)
+                if not data:
+                    break
+                if idx >= ATTACHMENT_MAX_PARTS:
+                    raise SystemExit(
+                        f"ERROR: {path} needs more than {ATTACHMENT_MAX_PARTS} "
+                        f"chunks at {chunk_bytes} bytes each — raise "
+                        f"LANDSCAPE_ATTACHMENT_CHUNK_BYTES or shrink the file."
+                    )
+                chunk_path = Path(tmpdir) / f"{path.name}.part{idx:03d}"
+                chunk_path.write_bytes(data)
+                chunks.append(chunk_path)
+                idx += 1
+        yield chunks
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def existing_attachment_names(existing: dict) -> "set[str] | None":
+    """Best-effort read of the attachment filenames Landscape already has for
+    a script. Returns None if the field isn't present in the GetScripts
+    result, so callers fall back to a narrower cleanup strategy instead of
+    assuming no prior attachments exist."""
+    attachments = existing.get("attachments") if existing else None
+    if attachments is None:
+        return None
+    names = set()
+    for a in attachments:
+        name = a.get("filename") or a.get("name") if isinstance(a, dict) else a
+        if name:
+            names.add(name)
+    return names
+
+
+def sync_attachment(api: API, script_id: int, path: Path, chunk_bytes: int, existing_names):
+    with attachment_targets(path, chunk_bytes) as targets:
+        desired_names = {t.name for t in targets}
+
+        if existing_names is not None:
+            stale = {
+                n for n in existing_names
+                if n == path.name or n.startswith(path.name + ".part")
+            } - desired_names
+        else:
+            stale = set()
+
+        for name in desired_names | stale:
+            try:
+                api.remove_script_attachment(script_id=script_id, filename=name)
+            except HTTPError:
+                pass  # didn't exist yet — expected on first upload
+
+        for target in targets:
+            api.create_script_attachment(script_id=script_id, file=str(target))
+
+        if len(targets) > 1:
+            print(f"  attached: {path.name} ({len(targets)} parts)")
+        else:
+            print(f"  attached: {path.name}")
+
+
+def get_script_id(api: API, title: str) -> int:
+    for s in api.get_scripts(limit=1000):
+        if s["title"] == title:
+            return s["id"]
+    raise RuntimeError(f"could not find script id for {title!r} right after creating it")
+
+
+def create_or_update_script(
+    api: API,
+    existing_by_title: dict,
+    script_path: Path,
+    meta: dict,
+    attachment_paths: list,
+    chunk_bytes: int,
+):
     code = substitute_secrets(script_path.read_text(), script_path)
     title = meta["title"]
     access_group = meta.get("access_group")
@@ -114,6 +223,11 @@ def create_or_update_script(api: API, existing_by_title: dict, script_path: Path
                 kwargs["access_group"] = access_group
             api.create_script(**kwargs)
             print(f"created: {title}")
+            script_id = get_script_id(api, title) if attachment_paths else None
+
+    existing_names = existing_attachment_names(existing) if existing else None
+    for attachment_path in attachment_paths:
+        sync_attachment(api, script_id, attachment_path, chunk_bytes, existing_names)
 
 
 def main() -> int:
@@ -124,15 +238,19 @@ def main() -> int:
         print("ERROR: LANDSCAPE_API_URI, LANDSCAPE_API_KEY, LANDSCAPE_API_SECRET must be set")
         return 1
 
+    chunk_bytes = int(os.environ.get("LANDSCAPE_ATTACHMENT_CHUNK_BYTES", 500_000))
+
     api = API(uri=uri, access_key=access_key, secret_key=secret_key)
 
     # GetScripts has no title filter, so fetch once and look up locally.
     existing_by_title = {s["title"]: s for s in api.get_scripts(limit=1000)}
 
     failures = 0
-    for script_path, meta in load_scripts():
+    for script_path, meta, attachment_paths in load_scripts():
         try:
-            create_or_update_script(api, existing_by_title, script_path, meta)
+            create_or_update_script(
+                api, existing_by_title, script_path, meta, attachment_paths, chunk_bytes
+            )
         except HTTPError as exc:
             failures += 1
             print(f"FAILED: {script_path} — {exc}")
