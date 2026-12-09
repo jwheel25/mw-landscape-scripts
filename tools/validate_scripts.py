@@ -19,7 +19,7 @@ CATEGORY_PREFIXES = {
     "maintenance": "maintenance-",
 }
 
-REQUIRED_META_FIELDS = ["title", "description", "time_limit", "username", "tags", "enabled"]
+REQUIRED_META_FIELDS = ["title", "description", "time_limit", "username", "enabled"]
 
 IGNORED_NAMES = {"README.md"}
 
