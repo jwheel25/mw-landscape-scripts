@@ -12,7 +12,14 @@ on:
 jobs:
   reconcile-development:
     runs-on: self-hosted
-    environment: development
+    # Deliberately NOT the "development" environment used by
+    # deploy-development.yml. development has no required-reviewer gate
+    # today, but keeping the scheduled job on its own environment either
+    # way means this stays unattended even if a reviewer gate gets added
+    # to "development" later, and keeps the pattern symmetric with
+    # production-autosync below. Same development Landscape secrets, used
+    # only by this scheduled job.
+    environment: development-autosync
     steps:
       - uses: actions/checkout@v4
         with:

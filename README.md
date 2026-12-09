@@ -54,16 +54,17 @@ anyone having to push a commit.
   ever removes scripts this pipeline itself created. Disabling a script
   (`enabled: false` in its `.meta.yaml`) does **not** trigger deletion —
   only removing the script's files from the repo does.
-- **Production reconciliation does not go through the approval-gated
-  `production` environment.** A required-reviewer approval on every
-  scheduled run would mean production drift only self-heals when someone's
-  around to click approve, which defeats the point. Instead,
-  `reconcile.yml`'s production job targets a separate
-  **`production-autosync`** environment: same production Landscape
-  secrets, no required reviewers, used only by this scheduled job.
-  Push-triggered promotions to `main` still go through the
-  approval-gated `production` environment exactly as before — this only
-  affects the unattended drift-check.
+- **Both environments reconcile through their own dedicated `*-autosync`
+  environment** (`development-autosync` and `production-autosync`), not
+  the `development`/`production` environments the push-triggered deploy
+  workflows use — same Landscape secrets in each pair, just kept on a
+  separate environment so the scheduled job stays unattended regardless of
+  whatever approval rules exist (or get added later) on the push-triggered
+  side. For production specifically, this matters today: a required-
+  reviewer approval on every scheduled run would mean production drift
+  only self-heals when someone's around to click approve, which defeats
+  the point. Push-triggered promotions to `main`/`develop` are unaffected
+  — this only changes which environment the unattended drift-check uses.
 
 ## One-time setup checklist
 
@@ -79,10 +80,12 @@ anyone having to push a commit.
       (auto-deploys on merge).
 - [ ] Create the `production` GitHub Environment with `@jwheel25` as a
       required reviewer.
-- [ ] Create the `production-autosync` GitHub Environment — same
-      `LANDSCAPE_API_URI` / `LANDSCAPE_API_KEY` / `LANDSCAPE_API_SECRET` /
-      `TENABLE_LINKING_KEY` secrets as `production`, but **no required
-      reviewers** — used only by `reconcile.yml`'s scheduled production job.
+- [ ] Create the `development-autosync` and `production-autosync` GitHub
+      Environments — each with the same `LANDSCAPE_API_URI` /
+      `LANDSCAPE_API_KEY` / `LANDSCAPE_API_SECRET` / `TENABLE_LINKING_KEY`
+      secrets as their non-`-autosync` counterpart, but **no required
+      reviewers** on either — used only by `reconcile.yml`'s scheduled
+      jobs, kept separate so the schedule never waits on an approval.
 - [ ] Branch protection on `develop`: require a PR, require a review from a
       Code Owner, require the `validate` status check.
 - [ ] Branch protection on `main`: same as `develop`, plus the
