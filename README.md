@@ -35,6 +35,36 @@ layout, naming convention, and metadata format.
    of the PR review — before it syncs scripts to the production Landscape
    server using the `production` environment's secrets.
 
+## Keeping Landscape in sync with the repo, not just on push
+
+GitHub is meant to be the single source of truth: besides deploying on
+push, **`reconcile.yml`** runs on a schedule (every 30 minutes by default)
+so drift introduced *directly in Landscape* — someone edits a script by
+hand, deletes one, or deletes an attachment — gets corrected without
+anyone having to push a commit.
+
+- **A script missing from Landscape gets recreated.** This is just
+  `tools/landscape_sync.py`'s normal create-if-missing behavior, run on a
+  timer instead of only on push.
+- **A script deleted from the repo gets deleted from Landscape**, but only
+  if it still carries the hidden `managed-by: mw-landscape-scripts` marker
+  comment that every script pushed by this pipeline has injected right
+  after its shebang. A script someone created by hand directly in the
+  Landscape UI never has that marker, so it's never touched — pruning only
+  ever removes scripts this pipeline itself created. Disabling a script
+  (`enabled: false` in its `.meta.yaml`) does **not** trigger deletion —
+  only removing the script's files from the repo does.
+- **Production reconciliation does not go through the approval-gated
+  `production` environment.** A required-reviewer approval on every
+  scheduled run would mean production drift only self-heals when someone's
+  around to click approve, which defeats the point. Instead,
+  `reconcile.yml`'s production job targets a separate
+  **`production-autosync`** environment: same production Landscape
+  secrets, no required reviewers, used only by this scheduled job.
+  Push-triggered promotions to `main` still go through the
+  approval-gated `production` environment exactly as before — this only
+  affects the unattended drift-check.
+
 ## One-time setup checklist
 
 - [ ] Register a self-hosted runner (Settings → Actions → Runners) on a
@@ -49,6 +79,10 @@ layout, naming convention, and metadata format.
       (auto-deploys on merge).
 - [ ] Create the `production` GitHub Environment with `@jwheel25` as a
       required reviewer.
+- [ ] Create the `production-autosync` GitHub Environment — same
+      `LANDSCAPE_API_URI` / `LANDSCAPE_API_KEY` / `LANDSCAPE_API_SECRET` /
+      `TENABLE_LINKING_KEY` secrets as `production`, but **no required
+      reviewers** — used only by `reconcile.yml`'s scheduled production job.
 - [ ] Branch protection on `develop`: require a PR, require a review from a
       Code Owner, require the `validate` status check.
 - [ ] Branch protection on `main`: same as `develop`, plus the
@@ -91,5 +125,6 @@ tools/
   workflows/validate.yml             Runs on every PR into develop or main
   workflows/deploy-development.yml   Runs on every push to develop
   workflows/deploy-production.yml    Runs on every push to main (production-gated)
+  workflows/reconcile.yml            Runs on a schedule, reconciles both environments
   CODEOWNERS                         Required reviewers for protected paths
 ```

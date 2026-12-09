@@ -40,6 +40,16 @@ sync instead of guessing. Since there's no "replace attachment in place"
 API call, every sync removes and recreates the attachments it's about to
 upload (and any stale .partNNN siblings it can positively identify as
 belonging to the same source file) first.
+
+Pruning: every script this tool pushes gets a hidden "managed-by:
+mw-landscape-scripts" marker comment injected right after its shebang. On
+each run, any Landscape script carrying that marker whose title no longer
+matches a script file in this repo gets deleted — this is what lets
+deleting a script file from the repo actually remove it from Landscape.
+Disabling a script (enabled: false) does NOT delete it, only skips
+updating it; deletion only follows removing the files from the repo.
+Scripts without the marker (created by hand in the Landscape UI, or by
+anything else) are never touched by this.
 """
 import contextlib
 import os
@@ -55,6 +65,12 @@ from landscape_api.base import API, HTTPError
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 SECRET_TOKEN_RE = re.compile(r"__SECRET:([A-Z0-9_]+)__")
 ATTACHMENT_MAX_PARTS = 999
+MANAGED_MARKER = "managed-by: mw-landscape-scripts"
+MARKER_LINE = (
+    f"# {MANAGED_MARKER} — do not edit this script directly in Landscape; "
+    f"a scheduled sync overwrites it from the repo, or deletes it if it's "
+    f"removed from the repo.\n"
+)
 
 
 def substitute_secrets(code: str, script_path: Path) -> str:
@@ -92,6 +108,20 @@ def load_scripts():
                 and p not in (script_path, meta_path)
             )
             yield script_path, meta, attachment_paths
+
+
+def all_repo_titles() -> "set[str]":
+    """Every script title defined in the repo, enabled or not — used to scope
+    pruning to scripts whose *file* was removed, not just disabled."""
+    titles = set()
+    for category_dir in sorted(SCRIPTS_DIR.iterdir()):
+        if not category_dir.is_dir():
+            continue
+        for meta_path in sorted(category_dir.glob("*.meta.yaml")):
+            meta = yaml.safe_load(meta_path.read_text()) or {}
+            if "title" in meta:
+                titles.add(meta["title"])
+    return titles
 
 
 @contextlib.contextmanager
@@ -180,24 +210,22 @@ def build_reassembly_snippet(plan: dict) -> str:
     return "\n".join(lines) + "\n" if lines else ""
 
 
-def inject_reassembly(code: str, snippet: str, script_path: Path) -> str:
-    if not snippet:
-        return code
+def inject_pipeline_code(code: str, snippet: str, script_path: Path) -> str:
+    """Insert the ownership marker (always, any interpreter — it's just a
+    '#' comment) and the attachment-reassembly snippet, if any, right after
+    the shebang line."""
     lines = code.splitlines(keepends=True)
     if not lines or not lines[0].startswith("#!"):
-        raise SystemExit(
-            f"ERROR: {script_path} has an attachment that needs splitting, "
-            f"but has no shebang line to inject reassembly code after."
-        )
+        raise SystemExit(f"ERROR: {script_path} is missing a shebang line.")
     shebang = lines[0].rstrip("\n")
-    if "bash" not in shebang and "/sh" not in shebang:
+    if snippet and "bash" not in shebang and "/sh" not in shebang:
         raise SystemExit(
             f"ERROR: {script_path} has an attachment that needs splitting, "
             f"but automatic reassembly injection only supports bash/sh "
             f"scripts (shebang: {shebang!r})."
         )
     rest = "".join(lines[1:])
-    return shebang + "\n" + snippet + rest
+    return shebang + "\n" + MARKER_LINE + snippet + rest
 
 
 def existing_attachment_names(existing: dict) -> "set[str] | None":
@@ -262,7 +290,7 @@ def create_or_update_script(
     snippet = build_reassembly_snippet(plan)
 
     code = substitute_secrets(script_path.read_text(), script_path)
-    code = inject_reassembly(code, snippet, script_path)
+    code = inject_pipeline_code(code, snippet, script_path)
     title = meta["title"]
     access_group = meta.get("access_group")
 
@@ -296,6 +324,34 @@ def create_or_update_script(
         sync_attachment(api, script_id, attachment_path, chunk_bytes, existing_names)
 
 
+def is_pipeline_managed(api: API, script_id: int) -> bool:
+    """True only if this script's stored code carries our marker comment —
+    the only scripts pruning is ever allowed to delete."""
+    try:
+        result = api.get_script_code(script_id=script_id)
+    except Exception:
+        return False
+    code = result.get("code") if isinstance(result, dict) else result
+    return bool(code) and MANAGED_MARKER in code
+
+
+def prune_removed_scripts(api: API, existing_by_title: dict, desired_titles: set) -> int:
+    removed = 0
+    for title, script in existing_by_title.items():
+        if title in desired_titles:
+            continue
+        script_id = script["id"]
+        if not is_pipeline_managed(api, script_id):
+            continue
+        try:
+            api.remove_script(script_id=script_id)
+            print(f"removed: {title} (id={script_id}) — no longer in the repo")
+            removed += 1
+        except HTTPError as exc:
+            print(f"FAILED to remove: {title} (id={script_id}) — {exc}")
+    return removed
+
+
 def main() -> int:
     uri = os.environ.get("LANDSCAPE_API_URI")
     access_key = os.environ.get("LANDSCAPE_API_KEY")
@@ -321,11 +377,13 @@ def main() -> int:
             failures += 1
             print(f"FAILED: {script_path} — {exc}")
 
+    removed = prune_removed_scripts(api, existing_by_title, all_repo_titles())
+
     if failures:
         print(f"\n{failures} script(s) failed to sync.")
         return 1
 
-    print("\nSync complete.")
+    print(f"\nSync complete.{f' ({removed} removed)' if removed else ''}")
     return 0
 
 
