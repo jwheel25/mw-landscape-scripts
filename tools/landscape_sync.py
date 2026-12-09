@@ -26,9 +26,11 @@ scoped per environment) before the script is pushed to Landscape. The sync
 fails if a token's environment variable isn't set, so a real secret never
 needs to be committed to this repo.
 """
+import contextlib
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -70,33 +72,48 @@ def load_scripts():
             yield script_path, meta
 
 
+@contextlib.contextmanager
+def code_file(code: str):
+    """The API's `code` parameter is type "data": the client opens the path
+    you pass it and reads+base64-encodes the file itself, it does not accept
+    raw string content directly."""
+    fd, path = tempfile.mkstemp(suffix=".sh")
+    try:
+        with os.fdopen(fd, "w", newline="") as f:
+            f.write(code)
+        yield path
+    finally:
+        os.remove(path)
+
+
 def create_or_update_script(api: API, existing_by_title: dict, script_path: Path, meta: dict):
     code = substitute_secrets(script_path.read_text(), script_path)
     title = meta["title"]
     access_group = meta.get("access_group")
 
-    existing = existing_by_title.get(title)
-    if existing:
-        script_id = existing["id"]
-        api.edit_script(
-            script_id=script_id,
-            title=title,
-            code=code,
-            time_limit=meta.get("time_limit", 300),
-            username=meta.get("username", "root"),
-        )
-        print(f"updated: {title} (id={script_id})")
-    else:
-        kwargs = dict(
-            title=title,
-            code=code,
-            time_limit=meta.get("time_limit", 300),
-            username=meta.get("username", "root"),
-        )
-        if access_group:
-            kwargs["access_group"] = access_group
-        api.create_script(**kwargs)
-        print(f"created: {title}")
+    with code_file(code) as path:
+        existing = existing_by_title.get(title)
+        if existing:
+            script_id = existing["id"]
+            api.edit_script(
+                script_id=script_id,
+                title=title,
+                code=path,
+                time_limit=meta.get("time_limit", 300),
+                username=meta.get("username", "root"),
+            )
+            print(f"updated: {title} (id={script_id})")
+        else:
+            kwargs = dict(
+                title=title,
+                code=path,
+                time_limit=meta.get("time_limit", 300),
+                username=meta.get("username", "root"),
+            )
+            if access_group:
+                kwargs["access_group"] = access_group
+            api.create_script(**kwargs)
+            print(f"created: {title}")
 
 
 def main() -> int:
