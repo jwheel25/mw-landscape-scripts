@@ -56,6 +56,30 @@ layout, naming convention, and metadata format.
       don't come from `develop`), dismiss stale reviews on new commits,
       block force-pushes and deletion.
 
+## Known limitation: new Landscape portal (v2) isn't covered by this pipeline
+
+The development/production Landscape servers each serve two separate web
+UIs: a legacy portal and a newer "v2" portal, backed by two separate script
+stores on the same server (legacy API-created scripts show as "v1" and are
+only visible in the legacy portal; "v2" scripts are only visible in the new
+portal). This repo's CI only writes to the **legacy** store, via the
+legacy API (`tools/landscape_sync.py`) — scripts it deploys will **not**
+appear in the new portal's Scripts page.
+
+This isn't a gap in our tooling — Canonical's own v2 REST API docs
+(https://ubuntu.com/landscape/docs/reference/api/rest-api-endpoints/scripts/)
+state that script creation and editing "must still happen through the
+legacy API," and the v2 endpoint only supports listing/reading, archiving,
+and redacting. Confirmed directly against our own server:
+`POST /api/v2/scripts` returns `405 Method Not Allowed`. There is currently
+no API path to create or update a "v2" script — only the new portal's UI
+can do that.
+
+Until Canonical adds write support to the v2 API, keeping a script visible
+in both portals requires manually recreating it in the new portal's UI in
+addition to letting CI deploy it through the legacy path. Revisit this
+section if/when the v2 API docs change.
+
 ## Repo layout
 
 ```
