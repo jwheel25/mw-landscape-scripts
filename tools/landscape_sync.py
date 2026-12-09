@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Push every enabled script under scripts/ to Landscape as a script profile.
+"""Push every enabled script under scripts/ to Landscape as a stored Script.
 
 Required environment variables:
   LANDSCAPE_API_URI     e.g. https://landscape.example.org/api
@@ -9,11 +9,15 @@ Required environment variables:
 Runs a full sync (create-if-missing, update-if-existing) keyed on the script
 title in its .meta.yaml sidecar, so it is safe to re-run.
 
-NOTE: this calls the Landscape API's script-profile actions
-(CreateScriptProfile / GetScriptProfiles / EditScriptProfile). Parameter
-names can vary by Landscape server version — verify against
-https://<your-landscape-server>/api/docs and adjust create_or_update_profile()
-below if your server's API differs.
+This only keeps each script's stored code/title/time_limit/username/
+access_group in sync in Landscape (CreateScript / GetScripts / EditScript —
+there is no "ScriptProfile" concept in the Landscape API). It does NOT make a
+script run automatically on any machines: Landscape has no persistent
+"run on matching tags" object at this API level, only ExecuteScript (run now,
+or once via deliver_after, against a computer-search query). Actually
+running a script against machines is a separate, deliberate action — do it
+from the Landscape UI, or script an ExecuteScript call if you want scheduled
+runs.
 
 Secret substitution: a script may contain a token like
 __SECRET:TENABLE_LINKING_KEY__, which gets replaced with the value of the
@@ -66,49 +70,52 @@ def load_scripts():
             yield script_path, meta
 
 
-def create_or_update_profile(api: API, script_path: Path, meta: dict):
+def create_or_update_script(api: API, existing_by_title: dict, script_path: Path, meta: dict):
     code = substitute_secrets(script_path.read_text(), script_path)
     title = meta["title"]
+    access_group = meta.get("access_group")
 
-    existing = api.get_script_profiles(title=title)
+    existing = existing_by_title.get(title)
     if existing:
-        profile_id = existing[0]["id"]
-        api.edit_script_profile(
-            script_profile_id=profile_id,
+        script_id = existing["id"]
+        api.edit_script(
+            script_id=script_id,
             title=title,
-            description=meta.get("description", ""),
             code=code,
             time_limit=meta.get("time_limit", 300),
             username=meta.get("username", "root"),
-            access_group_names=meta.get("tags", []),
         )
-        print(f"updated: {title} (id={profile_id})")
+        print(f"updated: {title} (id={script_id})")
     else:
-        api.create_script_profile(
+        kwargs = dict(
             title=title,
-            description=meta.get("description", ""),
             code=code,
             time_limit=meta.get("time_limit", 300),
             username=meta.get("username", "root"),
-            access_group_names=meta.get("tags", []),
         )
+        if access_group:
+            kwargs["access_group"] = access_group
+        api.create_script(**kwargs)
         print(f"created: {title}")
 
 
 def main() -> int:
     uri = os.environ.get("LANDSCAPE_API_URI")
-    key = os.environ.get("LANDSCAPE_API_KEY")
-    secret = os.environ.get("LANDSCAPE_API_SECRET")
-    if not all([uri, key, secret]):
+    access_key = os.environ.get("LANDSCAPE_API_KEY")
+    secret_key = os.environ.get("LANDSCAPE_API_SECRET")
+    if not all([uri, access_key, secret_key]):
         print("ERROR: LANDSCAPE_API_URI, LANDSCAPE_API_KEY, LANDSCAPE_API_SECRET must be set")
         return 1
 
-    api = API(uri=uri, key=key, secret=secret)
+    api = API(uri=uri, access_key=access_key, secret_key=secret_key)
+
+    # GetScripts has no title filter, so fetch once and look up locally.
+    existing_by_title = {s["title"]: s for s in api.get_scripts(limit=1000)}
 
     failures = 0
     for script_path, meta in load_scripts():
         try:
-            create_or_update_profile(api, script_path, meta)
+            create_or_update_script(api, existing_by_title, script_path, meta)
         except HTTPError as exc:
             failures += 1
             print(f"FAILED: {script_path} — {exc}")

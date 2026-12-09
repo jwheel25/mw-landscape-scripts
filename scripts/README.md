@@ -35,10 +35,10 @@ purpose is clear from its name alone, e.g. `install-chrome.sh`,
 
 ```yaml
 title: "Install Chrome"            # Landscape script title (must be unique)
-description: "Installs Google Chrome via the corporate repo."
+description: "Installs Google Chrome via the corporate repo."  # not sent to Landscape, docs only
 time_limit: 300                    # seconds
 username: root                    # user the script runs as on the client
-tags: ["all-workstations"]         # Landscape access/target tags this script profile applies to
+access_group: null                 # optional: the single Landscape Access Group that owns this script
 enabled: true                      # set to false to skip deployment without deleting the file
 ```
 
@@ -52,16 +52,18 @@ The script file itself must start with a shebang (`#!/bin/bash`,
   script (and no orphaned sidecars).
 - `tools/landscape_sync.py` runs on push to `develop` (auto) and `main`
   (after the `production` environment's required-reviewer approval), and
-  creates/updates the matching Landscape script profile for every enabled
-  script via the Landscape API, against that environment's own Landscape
-  server and secrets.
+  creates/updates the matching stored Script in Landscape for every enabled
+  script via the Landscape API (`CreateScript` / `GetScripts` / `EditScript`),
+  against that environment's own Landscape server and secrets.
 
-> **Note:** `tools/landscape_sync.py` calls the Landscape API's script-profile
-> actions (`CreateScriptProfile` / `GetScriptProfiles` / `EditScriptProfile`).
-> Field names can differ slightly between Landscape versions — before relying
-> on this in production, diff the parameters against your server's API docs
-> at `https://<your-landscape-server>/api/docs` and adjust
-> `tools/landscape_sync.py` if needed.
+> **Important:** this only keeps each script's code/title/time_limit/
+> username/access_group in sync in Landscape. Landscape has no persistent
+> "run this on all matching machines" object at the API level — only
+> `ExecuteScript` (run now, or once via `deliver_after`, against a
+> computer-search query). **Pushing a script here does not make it run
+> anywhere.** Actually executing it against machines is a separate, manual
+> step in the Landscape UI (or a deliberately-written scheduled call), not
+> something this pipeline does automatically.
 
 ## Embedding secrets in a script
 

@@ -2,5 +2,4 @@ title: "Install Microsoft Edge"
 description: "Installs Microsoft Edge, makes it the default browser, and pins it to the dock (unpins Firefox without uninstalling it). Ubuntu 24.04/26.04, amd64."
 time_limit: 1800
 username: root
-tags: ["all-workstations"]
 enabled: true

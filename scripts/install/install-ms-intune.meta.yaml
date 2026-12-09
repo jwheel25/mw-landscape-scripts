@@ -2,5 +2,4 @@ title: "Install Microsoft Intune"
 description: "Installs Microsoft Intune and shows a welcome popup with sign-in autofill at next desktop login until the device is registered. Ubuntu 24.04/26.04, amd64."
 time_limit: 1800
 username: root
-tags: ["all-workstations"]
 enabled: true

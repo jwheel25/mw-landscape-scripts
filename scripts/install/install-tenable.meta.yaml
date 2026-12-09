@@ -5,5 +5,4 @@ description: >
   deploy time (see tools/landscape_sync.py) — never committed here.
 time_limit: 1800
 username: root
-tags: ["all-workstations"]
 enabled: true
