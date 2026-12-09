@@ -1,0 +1,64 @@
+name: Reconcile Landscape with the repo
+
+# Runs on a schedule (independent of any push) so drift introduced directly
+# in Landscape — a script edited, deleted, or a deleted-from-the-repo
+# script left lingering — gets corrected without anyone pushing a commit.
+# Also runnable by hand via workflow_dispatch.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch: {}
+
+jobs:
+  reconcile-development:
+    runs-on: self-hosted
+    # Deliberately NOT the "development" environment used by
+    # deploy-development.yml. development has no required-reviewer gate
+    # today, but keeping the scheduled job on its own environment either
+    # way means this stays unattended even if a reviewer gate gets added
+    # to "development" later, and keeps the pattern symmetric with
+    # production-autosync below. Same development Landscape secrets, used
+    # only by this scheduled job.
+    environment: development-autosync
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+
+      - name: Install dependencies
+        run: py -m pip install -r tools/requirements.txt
+
+      - name: Reconcile Landscape (development) with develop
+        env:
+          LANDSCAPE_API_URI: ${{ secrets.LANDSCAPE_API_URI }}
+          LANDSCAPE_API_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
+          LANDSCAPE_API_SECRET: ${{ secrets.LANDSCAPE_API_SECRET }}
+          TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
+        run: py tools/landscape_sync.py
+
+  reconcile-production:
+    runs-on: self-hosted
+    # Deliberately NOT the "production" environment used by
+    # deploy-production.yml — that one has a required-reviewer gate, which
+    # would make a scheduled run pause for manual approval every time it
+    # fires, defeating the point of unattended reconciliation. This
+    # environment holds the same production Landscape secrets but with no
+    # required reviewers, used only by this scheduled job. Push-triggered
+    # promotions to main still go through the approval-gated "production"
+    # environment as before.
+    environment: production-autosync
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Install dependencies
+        run: py -m pip install -r tools/requirements.txt
+
+      - name: Reconcile Landscape (production) with main
+        env:
+          LANDSCAPE_API_URI: ${{ secrets.LANDSCAPE_API_URI }}
+          LANDSCAPE_API_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
+          LANDSCAPE_API_SECRET: ${{ secrets.LANDSCAPE_API_SECRET }}
+          TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
+        run: py tools/landscape_sync.py

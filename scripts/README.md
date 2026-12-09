@@ -102,6 +102,19 @@ supports bash/sh scripts — a non-shell script (e.g. a `.ps1` or Python
 script) with an attachment that needs splitting fails the sync rather than
 guessing at how to inject reassembly code for it.
 
+## GitHub is the source of truth
+
+Every script pushed by `tools/landscape_sync.py` gets a hidden
+`# managed-by: mw-landscape-scripts` comment inserted right after its
+shebang — don't remove it, and don't be surprised to see it when viewing a
+script in Landscape. `.github/workflows/reconcile.yml` runs on a schedule
+(not just on push) and uses that marker to decide what it's allowed to
+delete: a script carrying it that no longer has matching files in this
+repo gets deleted from Landscape; a script without it (created by hand in
+the Landscape UI) is never touched. Deleting a script here means deleting
+its `.sh`/`.ps1`/etc. and `.meta.yaml` files — setting `enabled: false`
+only pauses updates, it doesn't delete anything.
+
 ## Embedding secrets in a script
 
 Never hardcode a real credential in a script file. Instead, put a token like
