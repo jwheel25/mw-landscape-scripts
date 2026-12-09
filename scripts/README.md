@@ -93,21 +93,14 @@ to change it) is automatically split into `<filename>.partNNN` pieces
 (zero-padded, numbered from 0) before upload — you don't need to pre-split
 anything yourself, just commit the whole file.
 
-Because the parts land in the script's working directory under those exact
-names, **the script itself needs to reassemble them before using the
-original file** — add this near the top, before anything that reads the
-attachment:
-
-```bash
-if ls -- "install-warden.tar.gz".part* >/dev/null 2>&1; then
-    cat -- "install-warden.tar.gz".part* > "install-warden.tar.gz"
-fi
-```
-
-(Zero-padded part numbers sort correctly as plain text, so the glob
-reassembles them in the right order.) If the attachment never crosses the
-size threshold, the parts never get created and that `if` is a no-op — safe
-to leave in a script unconditionally.
+**You don't need to add any reassembly code to the script either.** When a
+sync run decides an attachment needs splitting, it rewrites the *copy of
+the script it pushes to Landscape* (never the file in this repo) to insert
+a few lines right after the shebang that `cat` those exact part filenames
+back into the original filename before anything else runs. This only
+supports bash/sh scripts — a non-shell script (e.g. a `.ps1` or Python
+script) with an attachment that needs splitting fails the sync rather than
+guessing at how to inject reassembly code for it.
 
 ## Embedding secrets in a script
 

@@ -1,0 +1,10 @@
+title: "Install Absolute Secure Endpoint"
+description: >
+  Installs the Absolute Secure Endpoint core agent and persistence kernel
+  module. Ships install-absolute.tar.gz as an attachment, auto-split into
+  chunks under Landscape's size cap by tools/landscape_sync.py (see
+  scripts/README.md) — the script verifies the reassembled bundle's sha256
+  before extracting it.
+time_limit: 900
+username: root
+enabled: true

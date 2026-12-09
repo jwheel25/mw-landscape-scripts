@@ -30,12 +30,16 @@ Attachments: any file named "<script-name>.<ext>" sitting next to a script
 (e.g. install-warden.sh + install-warden.tar.gz) is uploaded as a Landscape
 script attachment. Landscape rejects attachments over a per-file size cap,
 so any attachment larger than LANDSCAPE_ATTACHMENT_CHUNK_BYTES (default
-500,000 bytes) is split into "<name>.partNNN" pieces before upload — the
-script itself is responsible for reassembling them at runtime (see
-scripts/README.md for the reassembly snippet). Since there's no "replace
-attachment in place" API call, every sync removes and recreates the
-attachments it's about to upload (and any stale .partNNN siblings it can
-positively identify as belonging to the same source file) first.
+500,000 bytes) is split into "<name>.partNNN" pieces before upload — and the
+copy of the script pushed to Landscape (never the file in this repo) gets a
+few lines auto-inserted right after its shebang that `cat` those exact
+parts back into the original filename before anything else runs. Only
+bash/sh scripts support this (the injected code is POSIX shell); a script
+with any other interpreter and an attachment that needs splitting fails the
+sync instead of guessing. Since there's no "replace attachment in place"
+API call, every sync removes and recreates the attachments it's about to
+upload (and any stale .partNNN siblings it can positively identify as
+belonging to the same source file) first.
 """
 import contextlib
 import os
@@ -138,6 +142,64 @@ def attachment_targets(path: Path, chunk_bytes: int):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def plan_attachment_targets(attachment_paths: list, chunk_bytes: int) -> dict:
+    """Decide the target filenames for each attachment without touching disk
+    yet: [path.name] if it fits under chunk_bytes, otherwise the exact
+    "<name>.partNNN" filenames it will be split into. Computed up front so
+    the script's code can be rewritten to reference these exact names before
+    anything is actually uploaded."""
+    plan = {}
+    for path in attachment_paths:
+        size = path.stat().st_size
+        if size <= chunk_bytes:
+            plan[path] = [path.name]
+            continue
+        n_parts = -(-size // chunk_bytes)  # ceil division
+        if n_parts > ATTACHMENT_MAX_PARTS:
+            raise SystemExit(
+                f"ERROR: {path} needs {n_parts} chunks at {chunk_bytes} bytes "
+                f"each, over the {ATTACHMENT_MAX_PARTS} limit — raise "
+                f"LANDSCAPE_ATTACHMENT_CHUNK_BYTES or shrink the file."
+            )
+        plan[path] = [f"{path.name}.part{i:03d}" for i in range(n_parts)]
+    return plan
+
+
+def build_reassembly_snippet(plan: dict) -> str:
+    """POSIX-shell lines that `cat` each split attachment's exact part
+    filenames back into the original filename, then remove the parts."""
+    lines = []
+    for path, parts in plan.items():
+        if len(parts) <= 1:
+            continue
+        quoted_parts = " ".join(f'"{p}"' for p in parts)
+        lines.append(f'if [ -e "{parts[0]}" ]; then')
+        lines.append(f'    cat -- {quoted_parts} > "{path.name}"')
+        lines.append(f'    rm -f -- {quoted_parts}')
+        lines.append("fi")
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+def inject_reassembly(code: str, snippet: str, script_path: Path) -> str:
+    if not snippet:
+        return code
+    lines = code.splitlines(keepends=True)
+    if not lines or not lines[0].startswith("#!"):
+        raise SystemExit(
+            f"ERROR: {script_path} has an attachment that needs splitting, "
+            f"but has no shebang line to inject reassembly code after."
+        )
+    shebang = lines[0].rstrip("\n")
+    if "bash" not in shebang and "/sh" not in shebang:
+        raise SystemExit(
+            f"ERROR: {script_path} has an attachment that needs splitting, "
+            f"but automatic reassembly injection only supports bash/sh "
+            f"scripts (shebang: {shebang!r})."
+        )
+    rest = "".join(lines[1:])
+    return shebang + "\n" + snippet + rest
+
+
 def existing_attachment_names(existing: dict) -> "set[str] | None":
     """Best-effort read of the attachment filenames Landscape already has for
     a script. Returns None if the field isn't present in the GetScripts
@@ -196,7 +258,11 @@ def create_or_update_script(
     attachment_paths: list,
     chunk_bytes: int,
 ):
+    plan = plan_attachment_targets(attachment_paths, chunk_bytes)
+    snippet = build_reassembly_snippet(plan)
+
     code = substitute_secrets(script_path.read_text(), script_path)
+    code = inject_reassembly(code, snippet, script_path)
     title = meta["title"]
     access_group = meta.get("access_group")
 
