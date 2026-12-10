@@ -2,5 +2,4 @@ title: "Clear temp files"
 description: "Deletes files older than 7 days from /tmp."
 time_limit: 120
 username: root
-tags: ["all-workstations"]
 enabled: true

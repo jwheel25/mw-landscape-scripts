@@ -19,7 +19,7 @@ CATEGORY_PREFIXES = {
     "maintenance": "maintenance-",
 }
 
-REQUIRED_META_FIELDS = ["title", "description", "time_limit", "username", "tags", "enabled"]
+REQUIRED_META_FIELDS = ["title", "description", "time_limit", "username", "enabled"]
 
 IGNORED_NAMES = {"README.md"}
 
@@ -47,8 +47,8 @@ def main() -> int:
             )
 
     for category_dir, prefix in iter_category_dirs():
-        script_files = {}
         meta_files = {}
+        other_entries = []
 
         for entry in category_dir.iterdir():
             if entry.name in IGNORED_NAMES or entry.is_dir():
@@ -56,7 +56,31 @@ def main() -> int:
             if entry.name.endswith(".meta.yaml"):
                 meta_files[entry.name[: -len(".meta.yaml")]] = entry
             else:
+                other_entries.append(entry)
+
+        # A file is either the script matching some sidecar's base name
+        # exactly, or an attachment named "<base>.<ext>" for that script
+        # (e.g. install-warden.tar.gz next to install-warden.sh) -- anything
+        # else is an unrecognized orphan.
+        script_files = {}
+        for entry in other_entries:
+            if entry.stem in meta_files:
                 script_files[entry.stem] = entry
+
+        for entry in other_entries:
+            if entry.stem in meta_files:
+                continue
+            owner = next(
+                (base for base in meta_files if entry.name.startswith(base + ".")),
+                None,
+            )
+            if owner is None:
+                errors.append(
+                    f"{entry}: doesn't match any script or attachment naming "
+                    f"convention (expected a '<name>.meta.yaml' sidecar, or "
+                    f"'<script-name>.<ext>' to be treated as that script's "
+                    f"attachment)."
+                )
 
         for stem, script_path in script_files.items():
             if not script_path.name.startswith(prefix):

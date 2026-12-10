@@ -15,16 +15,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
+      # Python is installed directly on this self-hosted runner (not via
+      # actions/setup-python, which needs install/admin rights the runner
+      # service account doesn't have on Windows). Using the `py` launcher
+      # instead of `python`/`pip` directly — Windows always puts it on
+      # PATH (C:\Windows), unlike python.exe/pip.exe, which depend on
+      # install-time PATH settings the runner service account may not see.
       - name: Install dependencies
-        run: pip install -r tools/requirements.txt
+        run: py -m pip install -r tools/requirements.txt
 
       - name: Sync scripts to Landscape (production)
         env:
           LANDSCAPE_API_URI: ${{ secrets.LANDSCAPE_API_URI }}
           LANDSCAPE_API_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
           LANDSCAPE_API_SECRET: ${{ secrets.LANDSCAPE_API_SECRET }}
-        run: python3 tools/landscape_sync.py
+          TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
+        run: py tools/landscape_sync.py

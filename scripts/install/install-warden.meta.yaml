@@ -1,0 +1,10 @@
+title: "Install Warden"
+description: >
+  Bootstraps Warden (declarative state engine for Landscape-managed
+  endpoints, https://github.com/jwheel25/warden) by fetching the repo from
+  GitHub and running its install.sh. Set WARDEN_REF to pin a branch, tag,
+  or commit instead of main. Does not configure the manifest signing key
+  or enable the systemd timers — see the Warden README for those steps.
+time_limit: 600
+username: root
+enabled: true
