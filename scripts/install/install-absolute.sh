@@ -6,10 +6,13 @@
 # Ships with install-absolute.tar.gz (install.sh, install_km.sh,
 # AbsoluteAgent.dat, AbsoluteAgent.sig, and both .deb packages) as an
 # attachment. tools/landscape_sync.py splits that attachment into chunks
-# under Landscape's size cap automatically and injects the matching
-# reassembly code right above this comment block when it pushes this
-# script — see scripts/README.md. By the time the line below runs,
-# install-absolute.tar.gz already exists in the working directory whether
+# under Landscape's size cap automatically and injects matching reassembly
+# code right above this comment block when it pushes this script — see
+# scripts/README.md. That injected code pulls the part(s) out of
+# $LANDSCAPE_ATTACHMENTS (where the Landscape client actually downloads
+# attachments — never this script's own working directory) and `cat`s them
+# into install-absolute.tar.gz here in the working directory. By the time
+# the line below runs, install-absolute.tar.gz already exists here whether
 # or not it needed splitting.
 #
 # Safe to re-run: install.sh already handles fresh-install / reinstall /

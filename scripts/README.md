@@ -68,8 +68,12 @@ The script file itself must start with a shebang (`#!/bin/bash`,
 ## Attaching installer files (tar.gz, binaries, etc.)
 
 Any file named `<script-name>.<ext>` sitting next to a script is uploaded as
-a Landscape **script attachment**, delivered into the script's working
-directory on the endpoint when it runs. For example:
+a Landscape **script attachment**. The Landscape client does *not* put
+attachments in the script's own working directory — it downloads them into a
+separate per-run temp directory and points the script at it via the
+`$LANDSCAPE_ATTACHMENTS` environment variable (see "you don't need to add
+any reassembly code" below — this repo's tooling handles that for you). For
+example:
 
 ```
 scripts/install/
@@ -93,14 +97,15 @@ to change it) is automatically split into `<filename>.partNNN` pieces
 (zero-padded, numbered from 0) before upload — you don't need to pre-split
 anything yourself, just commit the whole file.
 
-**You don't need to add any reassembly code to the script either.** When a
-sync run decides an attachment needs splitting, it rewrites the *copy of
-the script it pushes to Landscape* (never the file in this repo) to insert
-a few lines right after the shebang that `cat` those exact part filenames
-back into the original filename before anything else runs. This only
-supports bash/sh scripts — a non-shell script (e.g. a `.ps1` or Python
-script) with an attachment that needs splitting fails the sync rather than
-guessing at how to inject reassembly code for it.
+**You don't need to add any reassembly code to the script either.** Every
+sync run rewrites the *copy of the script it pushes to Landscape* (never the
+file in this repo) to insert a few lines right after the shebang that pull
+each attachment's part(s) — one part if it didn't need splitting, several if
+it did — out of `$LANDSCAPE_ATTACHMENTS` and `cat` them, in order, into the
+original filename in the script's working directory, before anything else
+runs. This only supports bash/sh scripts — a non-shell script (e.g. a `.ps1`
+or Python script) with any attachment fails the sync rather than guessing at
+how to inject reassembly code for it.
 
 ## GitHub is the source of truth
 
