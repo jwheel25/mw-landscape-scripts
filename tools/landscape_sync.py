@@ -30,16 +30,19 @@ Attachments: any file named "<script-name>.<ext>" sitting next to a script
 (e.g. install-warden.sh + install-warden.tar.gz) is uploaded as a Landscape
 script attachment. Landscape rejects attachments over a per-file size cap,
 so any attachment larger than LANDSCAPE_ATTACHMENT_CHUNK_BYTES (default
-500,000 bytes) is split into "<name>.partNNN" pieces before upload — and the
-copy of the script pushed to Landscape (never the file in this repo) gets a
-few lines auto-inserted right after its shebang that `cat` those exact
-parts back into the original filename before anything else runs. Only
-bash/sh scripts support this (the injected code is POSIX shell); a script
-with any other interpreter and an attachment that needs splitting fails the
-sync instead of guessing. Since there's no "replace attachment in place"
-API call, every sync removes and recreates the attachments it's about to
-upload (and any stale .partNNN siblings it can positively identify as
-belonging to the same source file) first.
+500,000 bytes) is split into "<name>.partNNN" pieces before upload. The
+Landscape client never places attachments in the script's own working
+directory (split or not) — it downloads them into a separate temp dir and
+points the script at it via $LANDSCAPE_ATTACHMENTS. So the copy of the
+script pushed to Landscape (never the file in this repo) gets a few lines
+auto-inserted right after its shebang that `cat` each attachment's part(s)
+out of $LANDSCAPE_ATTACHMENTS into the original filename in the script's
+cwd, before anything else runs. Only bash/sh scripts support this (the
+injected code is POSIX shell); a script with any other interpreter and an
+attachment fails the sync instead of guessing. Since there's no "replace
+attachment in place" API call, every sync removes and recreates the
+attachments it's about to upload (and any stale .partNNN siblings it can
+positively identify as belonging to the same source file) first.
 
 Pruning: every script this tool pushes gets a hidden "managed-by:
 mw-landscape-scripts" marker comment injected right after its shebang. On
@@ -196,18 +199,27 @@ def plan_attachment_targets(attachment_paths: list, chunk_bytes: int) -> dict:
 
 
 def build_reassembly_snippet(plan: dict) -> str:
-    """POSIX-shell lines that `cat` each split attachment's exact part
-    filenames back into the original filename, then remove the parts."""
-    lines = []
+    """POSIX-shell lines that pull every attachment out of the directory the
+    Landscape client actually downloads attachments into — $LANDSCAPE_ATTACHMENTS,
+    a per-run temp dir it sets as an env var on the script process (see
+    landscape-client's manager/scriptexecution.py and attachments.py) — and
+    `cat` each attachment's part(s), in order, into its original filename in
+    the script's own working directory. Attachments are never placed in the
+    script's cwd by Landscape itself, split or not, so this runs for every
+    attachment, not just ones that needed splitting."""
+    if not plan:
+        return ""
+    lines = [
+        'if [ -z "${LANDSCAPE_ATTACHMENTS:-}" ]; then',
+        '    echo "ERROR: this script has attachments but $LANDSCAPE_ATTACHMENTS '
+        'is not set" >&2',
+        "    exit 97",
+        "fi",
+    ]
     for path, parts in plan.items():
-        if len(parts) <= 1:
-            continue
-        quoted_parts = " ".join(f'"{p}"' for p in parts)
-        lines.append(f'if [ -e "{parts[0]}" ]; then')
-        lines.append(f'    cat -- {quoted_parts} > "{path.name}"')
-        lines.append(f'    rm -f -- {quoted_parts}')
-        lines.append("fi")
-    return "\n".join(lines) + "\n" if lines else ""
+        quoted_parts = " ".join(f'"$LANDSCAPE_ATTACHMENTS/{p}"' for p in parts)
+        lines.append(f'cat -- {quoted_parts} > "{path.name}" 2>/dev/null')
+    return "\n".join(lines) + "\n"
 
 
 def inject_pipeline_code(code: str, snippet: str, script_path: Path) -> str:
