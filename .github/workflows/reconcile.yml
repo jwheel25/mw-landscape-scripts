@@ -41,6 +41,8 @@ jobs:
           TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
         run: py tools/terraform_manifest.py
 
+      - uses: hashicorp/setup-terraform@v3
+
       - name: Decrypt Terraform state
         env:
           TF_STATE_ENCRYPTION_KEY: ${{ secrets.TF_STATE_ENCRYPTION_KEY }}
@@ -109,6 +111,8 @@ jobs:
         env:
           TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
         run: py tools/terraform_manifest.py
+
+      - uses: hashicorp/setup-terraform@v3
 
       - name: Decrypt Terraform state
         env:
