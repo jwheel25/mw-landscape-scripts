@@ -77,13 +77,16 @@ jobs:
           $base = $env:LANDSCAPE_API_URI -replace '/api/?$', ''
           "base_url=$base" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      # -parallelism=1 — the default (10) fires off creates for every
+      # script at once, which the Landscape server rejects outright with
+      # an HTTP/2 GOAWAY (ErrCode=ENHANCE_YOUR_CALM). Serialize instead.
       - name: Terraform apply (production)
         working-directory: terraform
         env:
           LANDSCAPE_BASE_URL: ${{ steps.landscape_url.outputs.base_url }}
           LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
           LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
-        run: terraform apply -auto-approve
+        run: terraform apply -auto-approve -parallelism=1
 
       - name: Encrypt Terraform state
         if: always()
