@@ -43,7 +43,13 @@ jobs:
           TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
         run: py tools/terraform_manifest.py
 
+      # terraform_wrapper: false — the default wrapper is a bash script,
+      # and this runner has no bash on PATH (see the "Commit updated
+      # state" step's comment below); without this, invoking `terraform`
+      # fails with "The operation attempted is not supported".
       - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
 
       # State is committed to this repo, but encrypted — see
       # tools/encrypt_state.py and terraform/backend.tf for why. Decrypts to
