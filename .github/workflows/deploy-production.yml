@@ -72,18 +72,18 @@ jobs:
           TF_STATE_ENCRYPTION_KEY: ${{ secrets.TF_STATE_ENCRYPTION_KEY }}
         run: py tools/encrypt_state.py encrypt terraform/production.tfstate.plain terraform/state/production.tfstate.enc
 
-      # Only commits if the encrypted state actually changed. shell: bash
-      # explicitly, since this runner's default shell is pwsh (Windows),
-      # which doesn't understand this POSIX syntax — Git for Windows'
-      # bundled Git Bash is assumed present (checkout itself needs git).
+      # Only commits if the encrypted state actually changed. PowerShell
+      # syntax — this runner's default shell is pwsh (Windows), and it
+      # turns out Git Bash isn't actually on PATH here despite git itself
+      # being present.
       - name: Commit updated state
         if: always()
-        shell: bash
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add terraform/state/production.tfstate.enc
-          if ! git diff --cached --quiet; then
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
             git commit -m "Update production Terraform state [skip ci]"
             git push
-          fi
+          }
