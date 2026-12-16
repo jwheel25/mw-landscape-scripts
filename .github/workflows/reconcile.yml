@@ -3,7 +3,8 @@ name: Reconcile Landscape with the repo
 # Runs on a schedule (independent of any push) so drift introduced directly
 # in Landscape — a script edited, deleted, or a deleted-from-the-repo
 # script left lingering — gets corrected without anyone pushing a commit.
-# Also runnable by hand via workflow_dispatch.
+# Also runnable by hand via workflow_dispatch. Terraform's own plan/apply
+# diffing is what makes this "reconcile" now — no custom pruning logic.
 on:
   schedule:
     - cron: "*/30 * * * *"
@@ -11,11 +12,22 @@ on:
 
 jobs:
   reconcile-development:
+    # Needed to let this job commit the updated encrypted Terraform state
+    # back to develop (see the "Commit updated state" step below). If
+    # branch protection on develop blocks direct pushes, the Actions bot
+    # needs an explicit bypass for that rule — see README.md's setup
+    # checklist.
+    permissions:
+      contents: write
     runs-on: self-hosted
     # Uses the same "development" environment as deploy-development.yml --
     # unlike production, it has no required-reviewer gate, so there's no
     # need for a separate unattended-only environment here.
     environment: development
+    # Same Terraform state file as deploy-development.yml — serialize so a
+    # scheduled run and a push-triggered deploy can't apply at once.
+    concurrency:
+      group: terraform-development
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,15 +36,53 @@ jobs:
       - name: Install dependencies
         run: py -m pip install -r tools/requirements.txt
 
-      - name: Reconcile Landscape (development) with develop
+      - name: Generate Terraform manifest from scripts/
         env:
-          LANDSCAPE_API_URI: ${{ secrets.LANDSCAPE_API_URI }}
-          LANDSCAPE_API_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
-          LANDSCAPE_API_SECRET: ${{ secrets.LANDSCAPE_API_SECRET }}
           TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
-        run: py tools/landscape_sync.py
+        run: py tools/terraform_manifest.py
+
+      - name: Decrypt Terraform state
+        env:
+          TF_STATE_ENCRYPTION_KEY: ${{ secrets.TF_STATE_ENCRYPTION_KEY }}
+        run: py tools/encrypt_state.py decrypt terraform/state/development.tfstate.enc terraform/development.tfstate.plain
+
+      - name: Terraform init
+        working-directory: terraform
+        run: terraform init -backend-config="path=development.tfstate.plain"
+
+      - name: Terraform apply (development)
+        working-directory: terraform
+        env:
+          LANDSCAPE_BASE_URL: ${{ secrets.LANDSCAPE_API_URI }}
+          LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
+          LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
+        run: terraform apply -auto-approve
+
+      - name: Encrypt Terraform state
+        if: always()
+        env:
+          TF_STATE_ENCRYPTION_KEY: ${{ secrets.TF_STATE_ENCRYPTION_KEY }}
+        run: py tools/encrypt_state.py encrypt terraform/development.tfstate.plain terraform/state/development.tfstate.enc
+
+      - name: Commit updated state
+        if: always()
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add terraform/state/development.tfstate.enc
+          if ! git diff --cached --quiet; then
+            git commit -m "Update development Terraform state [skip ci]"
+            git push
+          fi
 
   reconcile-production:
+    # Needed to let this job commit the updated encrypted Terraform state
+    # back to main (see the "Commit updated state" step below). If branch
+    # protection on main blocks direct pushes, the Actions bot needs an
+    # explicit bypass for that rule — see README.md's setup checklist.
+    permissions:
+      contents: write
     runs-on: self-hosted
     # Deliberately NOT the "production" environment used by
     # deploy-production.yml — that one has a required-reviewer gate, which
@@ -43,6 +93,10 @@ jobs:
     # promotions to main still go through the approval-gated "production"
     # environment as before.
     environment: production-autosync
+    # Same Terraform state file as deploy-production.yml — serialize so a
+    # scheduled run and a push-triggered deploy can't apply at once.
+    concurrency:
+      group: terraform-production
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,10 +105,42 @@ jobs:
       - name: Install dependencies
         run: py -m pip install -r tools/requirements.txt
 
-      - name: Reconcile Landscape (production) with main
+      - name: Generate Terraform manifest from scripts/
         env:
-          LANDSCAPE_API_URI: ${{ secrets.LANDSCAPE_API_URI }}
-          LANDSCAPE_API_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
-          LANDSCAPE_API_SECRET: ${{ secrets.LANDSCAPE_API_SECRET }}
           TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
-        run: py tools/landscape_sync.py
+        run: py tools/terraform_manifest.py
+
+      - name: Decrypt Terraform state
+        env:
+          TF_STATE_ENCRYPTION_KEY: ${{ secrets.TF_STATE_ENCRYPTION_KEY }}
+        run: py tools/encrypt_state.py decrypt terraform/state/production.tfstate.enc terraform/production.tfstate.plain
+
+      - name: Terraform init
+        working-directory: terraform
+        run: terraform init -backend-config="path=production.tfstate.plain"
+
+      - name: Terraform apply (production)
+        working-directory: terraform
+        env:
+          LANDSCAPE_BASE_URL: ${{ secrets.LANDSCAPE_API_URI }}
+          LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
+          LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
+        run: terraform apply -auto-approve
+
+      - name: Encrypt Terraform state
+        if: always()
+        env:
+          TF_STATE_ENCRYPTION_KEY: ${{ secrets.TF_STATE_ENCRYPTION_KEY }}
+        run: py tools/encrypt_state.py encrypt terraform/production.tfstate.plain terraform/state/production.tfstate.enc
+
+      - name: Commit updated state
+        if: always()
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add terraform/state/production.tfstate.enc
+          if ! git diff --cached --quiet; then
+            git commit -m "Update production Terraform state [skip ci]"
+            git push
+          fi

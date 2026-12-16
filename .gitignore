@@ -1,2 +1,17 @@
 __pycache__/
 *.pyc
+
+# Generated fresh by tools/terraform_manifest.py before every plan/apply —
+# never committed, since its "code" fields have real secrets substituted in.
+terraform/.generated/
+
+# Plaintext Terraform state — only ever exists transiently on the runner
+# between decrypt and re-encrypt (see tools/encrypt_state.py). The real,
+# persisted state is the *.tfstate.enc files committed under terraform/state/,
+# which this does NOT match (different directory depth).
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/tfplan
+*.tfvars
+backend.hcl

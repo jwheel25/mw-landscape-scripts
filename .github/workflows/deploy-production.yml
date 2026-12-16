@@ -6,12 +6,24 @@ on:
 
 jobs:
   deploy:
+    # Needed to let this job commit the updated encrypted Terraform state
+    # back to the branch (see the "Commit updated state" step below). If
+    # branch protection on main blocks direct pushes, the Actions bot
+    # needs an explicit bypass for that rule — see README.md's setup
+    # checklist.
+    permissions:
+      contents: write
     # Requires network access to the internal production Landscape server.
     runs-on: self-hosted
     # The "production" environment has a required-reviewer protection rule —
     # this job pauses for manual approval before it runs, even though the
     # push to main already went through a required PR review.
     environment: production
+    # Same Terraform state file as reconcile.yml's production job —
+    # serialize so a push-triggered deploy and a scheduled reconcile can
+    # never apply (and commit state) at the same time.
+    concurrency:
+      group: terraform-production
     steps:
       - uses: actions/checkout@v4
 
@@ -24,10 +36,52 @@ jobs:
       - name: Install dependencies
         run: py -m pip install -r tools/requirements.txt
 
-      - name: Sync scripts to Landscape (production)
+      # Generates terraform/.generated/manifest.json from scripts/ — never
+      # committed, since its "code" fields already have real secrets (e.g.
+      # TENABLE_LINKING_KEY) substituted in. See tools/terraform_manifest.py.
+      - name: Generate Terraform manifest from scripts/
         env:
-          LANDSCAPE_API_URI: ${{ secrets.LANDSCAPE_API_URI }}
-          LANDSCAPE_API_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
-          LANDSCAPE_API_SECRET: ${{ secrets.LANDSCAPE_API_SECRET }}
           TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
-        run: py tools/landscape_sync.py
+        run: py tools/terraform_manifest.py
+
+      # State is committed to this repo, but encrypted — see
+      # tools/encrypt_state.py and terraform/backend.tf for why. Decrypts to
+      # a plaintext file that only exists transiently on this runner.
+      - name: Decrypt Terraform state
+        env:
+          TF_STATE_ENCRYPTION_KEY: ${{ secrets.TF_STATE_ENCRYPTION_KEY }}
+        run: py tools/encrypt_state.py decrypt terraform/state/production.tfstate.enc terraform/production.tfstate.plain
+
+      - name: Terraform init
+        working-directory: terraform
+        run: terraform init -backend-config="path=production.tfstate.plain"
+
+      - name: Terraform apply (production)
+        working-directory: terraform
+        env:
+          LANDSCAPE_BASE_URL: ${{ secrets.LANDSCAPE_API_URI }}
+          LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
+          LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
+        run: terraform apply -auto-approve
+
+      - name: Encrypt Terraform state
+        if: always()
+        env:
+          TF_STATE_ENCRYPTION_KEY: ${{ secrets.TF_STATE_ENCRYPTION_KEY }}
+        run: py tools/encrypt_state.py encrypt terraform/production.tfstate.plain terraform/state/production.tfstate.enc
+
+      # Only commits if the encrypted state actually changed. shell: bash
+      # explicitly, since this runner's default shell is pwsh (Windows),
+      # which doesn't understand this POSIX syntax — Git for Windows'
+      # bundled Git Bash is assumed present (checkout itself needs git).
+      - name: Commit updated state
+        if: always()
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add terraform/state/production.tfstate.enc
+          if ! git diff --cached --quiet; then
+            git commit -m "Update production Terraform state [skip ci]"
+            git push
+          fi

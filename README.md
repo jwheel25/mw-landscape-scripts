@@ -17,8 +17,10 @@ layout, naming convention, and metadata format.
 3. **Review/approval** is required before merge — currently `@jwheel25`.
 4. **Merge to `develop`** triggers **`deploy-development.yml`** immediately
    (no extra approval gate) — it runs on a self-hosted runner with network
-   access to the development Landscape server and syncs every enabled
-   script via the Landscape API, using the `development` environment's
+   access to the development Landscape server, generates
+   `terraform/.generated/manifest.json` from `scripts/`
+   (`tools/terraform_manifest.py`), and runs `terraform apply` against the
+   development Landscape server, using the `development` environment's
    secrets.
 
 ### Promotion to production
@@ -32,28 +34,31 @@ layout, naming convention, and metadata format.
 7. **Merge to `main`** triggers **`deploy-production.yml`**, which targets
    the `production` GitHub Environment. That environment has its own
    required-reviewer gate, so the job pauses for a manual approval — on top
-   of the PR review — before it syncs scripts to the production Landscape
-   server using the `production` environment's secrets.
+   of the PR review — before it generates the manifest and runs
+   `terraform apply` against the production Landscape server using the
+   `production` environment's secrets.
 
 ## Keeping Landscape in sync with the repo, not just on push
 
-GitHub is meant to be the single source of truth: besides deploying on
+GitHub is meant to be the single source of truth. This is Terraform-managed
+(`terraform/`, using the
+[`jansdhillon/landscape`](https://registry.terraform.io/providers/jansdhillon/landscape)
+provider): every script in `scripts/` becomes a `landscape_script_v2`
+resource, so `terraform apply`'s own plan/diff is what reconciles reality to
+the repo — there's no custom pruning logic to maintain. Besides deploying on
 push, **`reconcile.yml`** runs on a schedule (every 30 minutes by default)
 so drift introduced *directly in Landscape* — someone edits a script by
 hand, deletes one, or deletes an attachment — gets corrected without
 anyone having to push a commit.
 
-- **A script missing from Landscape gets recreated.** This is just
-  `tools/landscape_sync.py`'s normal create-if-missing behavior, run on a
-  timer instead of only on push.
-- **A script deleted from the repo gets deleted from Landscape**, but only
-  if it still carries the hidden `managed-by: mw-landscape-scripts` marker
-  comment that every script pushed by this pipeline has injected right
-  after its shebang. A script someone created by hand directly in the
-  Landscape UI never has that marker, so it's never touched — pruning only
-  ever removes scripts this pipeline itself created. Disabling a script
-  (`enabled: false` in its `.meta.yaml`) does **not** trigger deletion —
-  only removing the script's files from the repo does.
+- **A script missing from Landscape gets recreated.** It's just a normal
+  `terraform apply` create, run on a timer instead of only on push.
+- **A script deleted from the repo gets deleted from Landscape.** Removing
+  a script's files removes it from `terraform/.generated/manifest.json`,
+  so Terraform's `for_each` no longer has that map entry and destroys the
+  resource on the next apply. Disabling a script (`enabled: false` in its
+  `.meta.yaml`) does **not** trigger deletion — only removing the script's
+  files from the repo does.
 - **Development reconciles through the same `development` environment**
   the push-triggered `deploy-development.yml` uses — no extra environment
   needed, since `development` has no required-reviewer gate to begin with.
@@ -65,6 +70,10 @@ anyone having to push a commit.
   click approve, which defeats the point of an unattended check.
   Push-triggered promotion to `main` is unaffected — this only changes
   which environment the scheduled drift-check itself uses.
+- **Every environment's job carries a `concurrency:` group** matching its
+  Terraform state key (`terraform-development` / `terraform-production`),
+  so a scheduled reconcile run and a push-triggered deploy for the same
+  environment can never `apply` at the same time and corrupt state.
 
 ## One-time setup checklist
 
@@ -76,18 +85,33 @@ anyone having to push a commit.
       (Settings → Environments → `development` / `production` → add
       environment secrets, not repo-level secrets): `LANDSCAPE_API_URI`,
       `LANDSCAPE_API_KEY`, `LANDSCAPE_API_SECRET` in each.
+- [ ] Generate a Terraform state encryption key once —
+      `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
+      — and add it as `TF_STATE_ENCRYPTION_KEY` on each of `development`,
+      `production`, and `production-autosync`. This key encrypts the
+      Terraform state files committed under `terraform/state/` (see
+      `terraform/backend.tf` and `tools/encrypt_state.py` for why state is
+      encrypted rather than plain) — losing it means losing the ability to
+      read or update existing state, so store a copy somewhere durable
+      outside GitHub too (e.g. a password manager).
 - [ ] Create the `development` GitHub Environment — no required reviewers
       (auto-deploys on merge).
 - [ ] Create the `production` GitHub Environment with `@jwheel25` as a
       required reviewer.
 - [ ] Create the `production-autosync` GitHub Environment — same
       `LANDSCAPE_API_URI` / `LANDSCAPE_API_KEY` / `LANDSCAPE_API_SECRET` /
-      `TENABLE_LINKING_KEY` secrets as `production`, but **no required
-      reviewers** — used only by `reconcile.yml`'s scheduled production
-      job, so the schedule never waits on an approval. The scheduled
-      development job reuses the existing `development` environment.
+      `TENABLE_LINKING_KEY` / `TF_STATE_ENCRYPTION_KEY` secrets as
+      `production`, but **no required reviewers** — used only by
+      `reconcile.yml`'s scheduled production job, so the schedule never
+      waits on an approval. The scheduled development job reuses the
+      existing `development` environment.
 - [ ] Branch protection on `develop`: require a PR, require a review from a
-      Code Owner, require the `validate` status check.
+      Code Owner, require the `validate` status check — **and allow the
+      GitHub Actions bot to bypass this** (or exempt the `deploy-*.yml` /
+      `reconcile.yml` workflows specifically), since those jobs commit the
+      updated encrypted Terraform state directly back to `develop`/`main`
+      after every apply (see the "Commit updated state" step in each
+      workflow). Without a bypass, that push will be rejected.
 - [ ] Branch protection on `main`: same as `develop`, plus the
       `enforce-promotion-path` status check (blocks PRs into `main` that
       don't come from `develop`), dismiss stale reviews on new commits,
@@ -99,31 +123,36 @@ The development/production Landscape servers each serve two separate web
 UIs: a legacy portal and a newer "v2" portal, backed by two separate script
 stores on the same server (legacy API-created scripts show as "v1" and are
 only visible in the legacy portal; "v2" scripts are only visible in the new
-portal). This repo's CI only writes to the **legacy** store, via the
-legacy API (`tools/landscape_sync.py`) — scripts it deploys will **not**
-appear in the new portal's Scripts page.
-
-This isn't a gap in our tooling — Canonical's own v2 REST API docs
+portal). Canonical's own v2 REST API docs
 (https://ubuntu.com/landscape/docs/reference/api/rest-api-endpoints/scripts/)
 state that script creation and editing "must still happen through the
-legacy API," and the v2 endpoint only supports listing/reading, archiving,
-and redacting. Confirmed directly against our own server:
-`POST /api/v2/scripts` returns `405 Method Not Allowed`. There is currently
-no API path to create or update a "v2" script — only the new portal's UI
-can do that.
+legacy API," and we confirmed directly against our own server that
+`POST /api/v2/scripts` returns `405 Method Not Allowed` — there's no v2
+*endpoint* that writes.
 
-Until Canonical adds write support to the v2 API, keeping a script visible
-in both portals requires manually recreating it in the new portal's UI in
-addition to letting CI deploy it through the legacy path. Revisit this
-section if/when the v2 API docs change.
+This pipeline's `landscape_script_v2` Terraform resource still calls that
+same legacy `CreateScript` action under the hood, but with an added
+`script_type: "V2"` parameter the provider's author found — whether that
+parameter is actually what makes a script visible in the new portal hasn't
+been confirmed yet here; it gets settled on the first real `terraform
+apply`. Check both portals after that run and update this section with
+what's actually true. If it turns out `script_type` doesn't do that,
+scripts deployed by this pipeline still won't appear in the new portal's
+Scripts page, and keeping one visible there would require manually
+recreating it through the new portal's UI.
 
 ## Repo layout
 
 ```
 scripts/            Landscape scripts, organized by category (see scripts/README.md)
+terraform/
+  *.tf                      Provider, backend, and landscape_script_v2/attachment resources
+  .generated/manifest.json  Generated fresh before every plan/apply, never committed
+  state/*.tfstate.enc       Encrypted Terraform state, committed — see tools/encrypt_state.py
 tools/
   validate_scripts.py       PR-time checks (naming, metadata, shellcheck via Action)
-  landscape_sync.py          Pushes scripts to Landscape
+  terraform_manifest.py     Builds terraform/.generated/manifest.json from scripts/
+  encrypt_state.py          Encrypts/decrypts terraform/state/*.tfstate.enc for CI
 .github/
   workflows/validate.yml             Runs on every PR into develop or main
   workflows/deploy-development.yml   Runs on every push to develop
