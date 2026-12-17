@@ -28,6 +28,16 @@ attachments.py) and base64-decode them back into the original filename in
 the script's cwd before anything else runs. Only bash/sh scripts support
 this; a script with any other interpreter and an attachment fails instead
 of guessing.
+
+Large scripts: the Terraform provider's CreateScript call turns out to be
+an HTTP GET with every field — including "code" — base64-encoded into the
+query string. Past a few KB that trips the Landscape server's own URI
+length limit ("414 Request-URI Too Large") — confirmed empirically: 4222
+bytes of raw code succeeds, 17053 bytes doesn't. So any script whose code
+exceeds MAX_INLINE_CODE_BYTES gets the same attachment treatment as a
+binary installer: the whole script body is shipped as a
+"<name>.main.sh" attachment, and the "code" actually pushed to Landscape
+shrinks to a tiny wrapper that reassembles and execs it.
 """
 import base64
 import json
@@ -42,6 +52,10 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 OUTPUT_PATH = Path(__file__).resolve().parent.parent / "terraform" / ".generated" / "manifest.json"
 SECRET_TOKEN_RE = re.compile(r"__SECRET:([A-Z0-9_]+)__")
 ATTACHMENT_MAX_PARTS = 999
+# Comfortably between the largest confirmed-working inline script (4222
+# raw bytes) and the smallest confirmed-failing one (17053 raw bytes) —
+# see the "Large scripts" note in this module's docstring.
+MAX_INLINE_CODE_BYTES = 6_000
 
 
 def substitute_secrets(code: str, script_path: Path) -> str:
@@ -81,25 +95,24 @@ def load_scripts():
             yield script_path, meta, attachment_paths
 
 
-def plan_attachment_parts(path: Path, chunk_b64_chars: int) -> list:
+def plan_attachment_parts(name: str, data: bytes, chunk_b64_chars: int) -> list:
     """Decide the raw byte chunk size so each base64-encoded piece stays
     under chunk_b64_chars characters, then return [(part_filename, raw_bytes)]
     pairs. A single-element list (no ".partNNN" suffix) if it fits whole."""
     raw_chunk_bytes = (chunk_b64_chars // 4) * 3  # base64 inflates by 4/3
-    data = path.read_bytes()
     if len(base64.b64encode(data)) <= chunk_b64_chars:
-        return [(path.name, data)]
+        return [(name, data)]
 
     parts = []
     for idx in range(0, -(-len(data) // raw_chunk_bytes)):
         if idx >= ATTACHMENT_MAX_PARTS:
             raise SystemExit(
-                f"ERROR: {path} needs more than {ATTACHMENT_MAX_PARTS} chunks "
+                f"ERROR: {name} needs more than {ATTACHMENT_MAX_PARTS} chunks "
                 f"at ~{raw_chunk_bytes} raw bytes each — raise "
                 f"LANDSCAPE_ATTACHMENT_CHUNK_BYTES or shrink the file."
             )
         chunk = data[idx * raw_chunk_bytes : (idx + 1) * raw_chunk_bytes]
-        parts.append((f"{path.name}.part{idx:03d}", chunk))
+        parts.append((f"{name}.part{idx:03d}", chunk))
     return parts
 
 
@@ -145,11 +158,35 @@ def inject_reassembly(code: str, snippet: str, script_path: Path) -> str:
     return shebang + "\n" + snippet + rest
 
 
+def wrap_large_code(code: str, script_path: Path, chunk_b64_chars: int) -> tuple:
+    """If code is too large for Landscape's GET-based CreateScript call
+    (see the "Large scripts" docstring note), ship it as a
+    "<name>.main.sh" attachment instead and return a small wrapper that
+    reassembles and execs it in its place."""
+    if len(code.encode()) <= MAX_INLINE_CODE_BYTES:
+        return code, []
+
+    main_name = f"{script_path.stem}.main.sh"
+    parts = plan_attachment_parts(main_name, code.encode(), chunk_b64_chars)
+    snippet = build_reassembly_snippet({main_name: [name for name, _ in parts]})
+    wrapper = (
+        "#!/bin/bash\n"
+        + snippet
+        + f'chmod +x -- "{main_name}"\n'
+        + f'exec "./{main_name}"\n'
+    )
+    extra_attachments = [
+        {"filename": part_name, "content_base64": base64.b64encode(chunk).decode("ascii")}
+        for part_name, chunk in parts
+    ]
+    return wrapper, extra_attachments
+
+
 def build_script_entry(script_path: Path, meta: dict, attachment_paths: list, chunk_b64_chars: int) -> dict:
     attachment_plans = {}
     attachments = []
     for attachment_path in attachment_paths:
-        parts = plan_attachment_parts(attachment_path, chunk_b64_chars)
+        parts = plan_attachment_parts(attachment_path.name, attachment_path.read_bytes(), chunk_b64_chars)
         attachment_plans[attachment_path.name] = [name for name, _ in parts]
         for part_name, raw_chunk in parts:
             attachments.append({
@@ -160,6 +197,8 @@ def build_script_entry(script_path: Path, meta: dict, attachment_paths: list, ch
     snippet = build_reassembly_snippet(attachment_plans)
     code = substitute_secrets(script_path.read_text(), script_path)
     code = inject_reassembly(code, snippet, script_path)
+    code, extra_attachments = wrap_large_code(code, script_path, chunk_b64_chars)
+    attachments.extend(extra_attachments)
 
     return {
         "title": meta["title"],
