@@ -79,14 +79,17 @@ jobs:
       # If a script with this title already exists in Landscape but isn't
       # tracked in state (lost/stale state, a prior partial apply), the
       # provider's Create call fails outright with "Script with specified
-      # title is already present." Import any such script into state first
-      # so apply updates it in place instead of erroring.
+      # title is already present." Adds any such script straight into
+      # state first (not via `terraform import` — its ImportState is
+      # broken for this resource's Int64 id, see
+      # tools/adopt_existing_scripts.py), so apply updates it in place
+      # instead of erroring.
       - name: Adopt pre-existing scripts into Terraform state
         env:
           LANDSCAPE_BASE_URL: ${{ steps.landscape_url.outputs.base_url }}
           LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
           LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
-          GODEBUG: http2client=0
+          TF_STATE_FILE: development.tfstate.plain
         run: py tools/adopt_existing_scripts.py
 
       # -parallelism=1 — the default (10) fires off creates for every
