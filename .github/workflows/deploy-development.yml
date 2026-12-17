@@ -78,13 +78,19 @@ jobs:
 
       # -parallelism=1 — the default (10) fires off creates for every
       # script at once, which the Landscape server rejects outright with
-      # an HTTP/2 GOAWAY (ErrCode=ENHANCE_YOUR_CALM). Serialize instead.
+      # an HTTP/2 GOAWAY (ErrCode=ENHANCE_YOUR_CALM). Even serialized,
+      # one request still occasionally hits the same error — looks like a
+      # per-connection HTTP/2 rate limit on the server side, not a
+      # concurrency problem — so GODEBUG=http2client=0 forces the
+      # provider's Go HTTP client down to HTTP/1.1 entirely, sidestepping
+      # HTTP/2 stream limits altogether.
       - name: Terraform apply (development)
         working-directory: terraform
         env:
           LANDSCAPE_BASE_URL: ${{ steps.landscape_url.outputs.base_url }}
           LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
           LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
+          GODEBUG: http2client=0
         run: terraform apply -auto-approve -parallelism=1
 
       - name: Encrypt Terraform state
