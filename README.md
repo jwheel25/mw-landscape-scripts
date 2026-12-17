@@ -117,29 +117,24 @@ anyone having to push a commit.
       don't come from `develop`), dismiss stale reviews on new commits,
       block force-pushes and deletion.
 
-## Known limitation: new Landscape portal (v2) isn't covered by this pipeline
+## Confirmed: legacy (v1) and new (v2) scripts are separate stores
 
 The development/production Landscape servers each serve two separate web
-UIs: a legacy portal and a newer "v2" portal, backed by two separate script
-stores on the same server (legacy API-created scripts show as "v1" and are
-only visible in the legacy portal; "v2" scripts are only visible in the new
-portal). Canonical's own v2 REST API docs
-(https://ubuntu.com/landscape/docs/reference/api/rest-api-endpoints/scripts/)
-state that script creation and editing "must still happen through the
-legacy API," and we confirmed directly against our own server that
-`POST /api/v2/scripts` returns `405 Method Not Allowed` — there's no v2
-*endpoint* that writes.
-
-This pipeline's `landscape_script_v2` Terraform resource still calls that
-same legacy `CreateScript` action under the hood, but with an added
-`script_type: "V2"` parameter the provider's author found — whether that
-parameter is actually what makes a script visible in the new portal hasn't
-been confirmed yet here; it gets settled on the first real `terraform
-apply`. Check both portals after that run and update this section with
-what's actually true. If it turns out `script_type` doesn't do that,
-scripts deployed by this pipeline still won't appear in the new portal's
-Scripts page, and keeping one visible there would require manually
-recreating it through the new portal's UI.
+UIs — a legacy portal and a newer "v2" portal — backed by two separate
+script stores on the same server. This pipeline's `landscape_script_v2`
+Terraform resource calls the legacy `CreateScript` action under the hood,
+but with an added `script_type: "V2"` parameter, and that parameter does
+put the script in the v2 store: it shows up in the new portal, and it's
+only visible through `GET /api/v2/scripts` (JWT auth, same login the
+provider itself uses), not through the legacy `GetScripts` action
+(HMAC auth) — confirmed the hard way, when `tools/adopt_existing_scripts.py`
+first tried listing scripts via the legacy action and silently found none
+of the v2 scripts Terraform had already created. It now lists through
+`GET /api/v2/scripts?script_type=v2` instead. Canonical's own v2 REST API
+docs (https://ubuntu.com/landscape/docs/reference/api/rest-api-endpoints/scripts/)
+still say script creation/editing "must still happen through the legacy
+API" — true for writes, `POST /api/v2/scripts` itself still returns
+`405 Method Not Allowed` — but reads work fine through the v2 endpoint.
 
 ## Repo layout
 
