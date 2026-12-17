@@ -1,5 +1,6 @@
-# mw-landscape-scripts
-CI/CD hosting area for all Landscape scripts.
+# mw-landscape-tf
+CI/CD hosting area for all Landscape scripts, managed as Terraform-defined
+state rather than pushed imperatively.
 
 Scripts under `scripts/` are automatically pushed to Canonical Landscape.
 There are two Landscape servers/environments, each with its own credentials,
@@ -21,7 +22,12 @@ layout, naming convention, and metadata format.
    `terraform/.generated/manifest.json` from `scripts/`
    (`tools/terraform_manifest.py`), and runs `terraform apply` against the
    development Landscape server, using the `development` environment's
-   secrets.
+   secrets. If Landscape already has a script with a manifest title that
+   Terraform state doesn't know about yet (lost/stale state, a prior
+   partial apply), a step beforehand (`tools/adopt_existing_scripts.py`)
+   finds it via the legacy API and `terraform import`s it first, so apply
+   updates it in place instead of failing with "Script with specified
+   title is already present."
 
 ### Promotion to production
 
@@ -150,9 +156,10 @@ terraform/
   .generated/manifest.json  Generated fresh before every plan/apply, never committed
   state/*.tfstate.enc       Encrypted Terraform state, committed — see tools/encrypt_state.py
 tools/
-  validate_scripts.py       PR-time checks (naming, metadata, shellcheck via Action)
-  terraform_manifest.py     Builds terraform/.generated/manifest.json from scripts/
-  encrypt_state.py          Encrypts/decrypts terraform/state/*.tfstate.enc for CI
+  validate_scripts.py        PR-time checks (naming, metadata, shellcheck via Action)
+  terraform_manifest.py      Builds terraform/.generated/manifest.json from scripts/
+  adopt_existing_scripts.py  Imports pre-existing Landscape scripts into state before apply
+  encrypt_state.py           Encrypts/decrypts terraform/state/*.tfstate.enc for CI
 .github/
   workflows/validate.yml             Runs on every PR into develop or main
   workflows/deploy-development.yml   Runs on every push to develop
