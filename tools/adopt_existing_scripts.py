@@ -19,14 +19,25 @@ into *big.Float"). This is an upstream bug in the provider, not fixable
 from here, and terraform import always passes a string ID, so there's no
 invocation that avoids it.
 
-Instead, each not-yet-tracked script is fetched in full from
+Instead, each title's Landscape-side state is checked directly, every run
+— not just for titles missing from Terraform state. `GET /api/v2/scripts`
+returns scripts of any status (active, redacted, archived), and `redact`
+deletes a script's code and makes it permanently inactive (Landscape's own
+docs call it "similar to a DELETE"), so a title can end up with no active
+script at all, or a stale state entry can point at an id that's since been
+redacted — editing a redacted script fails outright ("Editing scripts is
+not permitted on redacted scripts"). So for every desired title: if state
+is tracking an id that no longer matches Landscape's current *active*
+script for that title, the stale state entry is dropped; if an active
+script exists and isn't tracked, it's fetched in full from
 `GET /api/scripts/{id}` (the same endpoint the provider's own Read function
 uses) and written directly into the local state file's JSON — replicating
 Read's own value-construction rules (see v2ScriptToResourceState in the
 provider's script_v2_resource.go) so the result is exactly what a working
 import would have produced. Any field this script gets slightly wrong is
 self-correcting: the very next `terraform plan`/`apply` refreshes every
-tracked resource via that same (working) Read function before diffing.
+tracked resource via that same (working) Read function before diffing. If
+a title has no active script at all, it's left alone for a plain `create`.
 
 Required environment variables (same ones the provider block reads):
   LANDSCAPE_BASE_URL     e.g. https://landscape.example.org (no /api suffix)
@@ -144,20 +155,23 @@ def load_state(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
-def tracked_titles(state: dict) -> "set[str]":
+def resource_block(state: dict) -> "dict | None":
     for res in state.get("resources", []):
         if res.get("type") == RESOURCE_TYPE and res.get("name") == RESOURCE_NAME:
-            return {inst["index_key"] for inst in res.get("instances", [])}
-    return set()
+            return res
+    return None
+
+
+def tracked_instances(state: dict) -> "dict[str, dict]":
+    res = resource_block(state)
+    if res is None:
+        return {}
+    return {inst["index_key"]: inst for inst in res.get("instances", [])}
 
 
 def adopt(state: dict, title: str, attributes: dict) -> None:
-    resources = state.setdefault("resources", [])
-    for res in resources:
-        if res.get("type") == RESOURCE_TYPE and res.get("name") == RESOURCE_NAME:
-            resource = res
-            break
-    else:
+    resource = resource_block(state)
+    if resource is None:
         resource = {
             "mode": "managed",
             "type": RESOURCE_TYPE,
@@ -165,7 +179,7 @@ def adopt(state: dict, title: str, attributes: dict) -> None:
             "provider": PROVIDER_ADDRESS,
             "instances": [],
         }
-        resources.append(resource)
+        state.setdefault("resources", []).append(resource)
 
     resource["instances"].append(
         {
@@ -210,26 +224,38 @@ def main() -> int:
     }
 
     state = load_state(state_path)
-    already_tracked = tracked_titles(state)
 
     adopted = 0
+    dropped = 0
     for title in sorted(desired_titles):
-        if title in already_tracked:
-            continue  # already tracked — apply will reconcile in place
-        script_id = existing_by_title.get(title)
-        if script_id is None:
-            continue  # not in Landscape yet — a plain `create` handles it
+        active_id = existing_by_title.get(title)
+        tracked = tracked_instances(state).get(title)
+        tracked_id = tracked["attributes"].get("id") if tracked else None
 
-        print(f"adopting: {title} (id={script_id})")
-        detail = get_script_detail(base_url, token, script_id)
+        if tracked is not None and tracked_id != active_id:
+            # Stale — either redacted since this was tracked, or tracking
+            # a different id than Landscape's current active script.
+            # Drop it so it's re-adopted (or freshly created) below.
+            print(f"dropping stale state entry: {title} (tracked id={tracked_id}, active id={active_id})")
+            resource_block(state)["instances"].remove(tracked)
+            tracked = None
+            dropped += 1
+
+        if tracked is not None:
+            continue  # already correctly tracked — apply will reconcile in place
+        if active_id is None:
+            continue  # not active in Landscape — a plain `create` handles it
+
+        print(f"adopting: {title} (id={active_id})")
+        detail = get_script_detail(base_url, token, active_id)
         adopt(state, title, build_attributes(detail))
         adopted += 1
 
-    if adopted:
+    if adopted or dropped:
         state["serial"] = state.get("serial", 0) + 1
         state_path.write_text(json.dumps(state, indent=2) + "\n")
 
-    print(f"Adopted {adopted} pre-existing script(s) into Terraform state.")
+    print(f"Adopted {adopted}, dropped {dropped} stale, pre-existing script(s) in Terraform state.")
     return 0
 
 
