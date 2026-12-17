@@ -194,7 +194,20 @@ def main() -> int:
     desired_titles = {s["title"] for s in manifest["scripts"]}
 
     token = login(base_url, access_key, secret_key)
-    existing_by_title = {s["title"]: s["id"] for s in list_v2_scripts(base_url, token)}
+    # script_type=v2 returns scripts of any status (active, redacted,
+    # archived), not just live ones — a title can collide with a stale
+    # redacted copy left over from an earlier failed/retried run. `redact`
+    # deletes the code and is effectively a permanent delete (Landscape's
+    # own docs call it "similar to a DELETE"), so a redacted script can
+    # never be adopted — editing one fails outright ("Editing scripts is
+    # not permitted on redacted scripts"). Only ever adopt the active one;
+    # if there isn't one, let Terraform create a fresh script instead
+    # (redaction frees up the title for reuse).
+    existing_by_title = {
+        s["title"]: s["id"]
+        for s in list_v2_scripts(base_url, token)
+        if (s.get("status") or "").lower() == "active"
+    }
 
     state = load_state(state_path)
     already_tracked = tracked_titles(state)
