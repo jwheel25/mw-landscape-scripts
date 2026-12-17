@@ -217,10 +217,18 @@ def main() -> int:
     # not permitted on redacted scripts"). Only ever adopt the active one;
     # if there isn't one, let Terraform create a fresh script instead
     # (redaction frees up the title for reuse).
+    all_v2_scripts = list_v2_scripts(base_url, token)
+
+    # Debug: show every raw candidate for a desired title, so if the
+    # status filter below ever stops matching reality (wrong field name,
+    # different casing/value, server changes), the actual API response
+    # is visible in the run log instead of a silent empty match.
+    for s in all_v2_scripts:
+        if s.get("title") in desired_titles:
+            print(f"candidate: {json.dumps(s)}")
+
     existing_by_title = {
-        s["title"]: s["id"]
-        for s in list_v2_scripts(base_url, token)
-        if (s.get("status") or "").lower() == "active"
+        s["title"]: s["id"] for s in all_v2_scripts if (s.get("status") or "").lower() == "active"
     }
 
     state = load_state(state_path)
