@@ -118,6 +118,22 @@ scripts — a non-shell script (e.g. a `.ps1` or Python script) with any
 attachment fails manifest generation rather than guessing at how to inject
 reassembly code for it.
 
+### Large scripts get the same treatment automatically
+
+The Terraform provider's create/update call for a script turns out to send
+every field, including the script's own code, base64-encoded in the query
+string of an HTTP GET — and Landscape's server rejects that outright once
+it's more than a few KB (`414 Request-URI Too Large`). Confirmed
+empirically: 4222 bytes of raw code succeeds, 17053 bytes doesn't.
+
+You don't need to do anything about this either. Any script whose code
+exceeds `MAX_INLINE_CODE_BYTES` (6,000 raw bytes, in `tools/terraform_manifest.py`)
+gets shipped as a `<script-name>.main.sh` attachment instead — chunked the
+same way a large binary attachment would be — and the "code" actually
+pushed to Landscape shrinks to a small wrapper that reassembles and execs
+it. `install-ms-edge.sh` and `install-ms-intune.sh` both go through this
+path today.
+
 ## GitHub is the source of truth
 
 Every script here is declared as a `landscape_script_v2` Terraform resource,
