@@ -90,6 +90,25 @@ jobs:
           TF_STATE_FILE: test.tfstate.plain
         run: py tools/adopt_existing_scripts.py
 
+      # Works around a bug in the Terraform provider's legacy-action calls
+      # (CreateScript, CreateScriptAttachment) sending GET requests with
+      # huge query strings instead of POST bodies, which trips Landscape's
+      # URI length limit for any real script/attachment — see
+      # tools/legacy_action_shim.py. Only "terraform apply" below is
+      # pointed at this local proxy; every other step still talks to
+      # Landscape directly. Port 8766 (not development's 8765) in case
+      # both run concurrently on the same self-hosted runner.
+      - name: Start legacy action shim
+        id: start_shim
+        env:
+          LANDSCAPE_UPSTREAM_BASE_URL: ${{ steps.landscape_url.outputs.base_url }}
+          SHIM_PORT: "8766"
+        run: |
+          $proc = Start-Process -FilePath "py" -ArgumentList "tools/legacy_action_shim.py" -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 2
+          "shim_pid=$($proc.Id)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "shim_base_url=http://127.0.0.1:8766" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       # -parallelism=1 — the default (10) fires off creates for every
       # script at once, which the Landscape server rejects outright with
       # an HTTP/2 GOAWAY (ErrCode=ENHANCE_YOUR_CALM). Even serialized,
@@ -101,11 +120,15 @@ jobs:
       - name: Terraform apply (test)
         working-directory: terraform
         env:
-          LANDSCAPE_BASE_URL: ${{ steps.landscape_url.outputs.base_url }}
+          LANDSCAPE_BASE_URL: ${{ steps.start_shim.outputs.shim_base_url }}
           LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
           LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
           GODEBUG: http2client=0
         run: terraform apply -auto-approve -parallelism=1
+
+      - name: Stop legacy action shim
+        if: always()
+        run: Stop-Process -Id ${{ steps.start_shim.outputs.shim_pid }} -Force -ErrorAction SilentlyContinue
 
       - name: Encrypt Terraform state
         if: always()

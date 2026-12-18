@@ -39,11 +39,12 @@ binary installer: the whole script body is shipped as a
 "<name>.main.sh" attachment, and the "code" actually pushed to Landscape
 shrinks to a tiny wrapper that reassembles and execs it.
 
-The attachment Create call is GET-based the same way, so the default
-LANDSCAPE_ATTACHMENT_CHUNK_BYTES is kept well under that same confirmed
-4222-byte-raw/17053-byte-raw boundary (with margin, since the attachment
-call's own surrounding fields eat into the same URI budget) rather than
-the much larger size that would otherwise minimize the number of parts.
+The attachment Create call is GET-based the same way, and would hit the
+same URI limit for any real-sized file — tools/legacy_action_shim.py
+works around that at the transport layer instead (fixing this and every
+other legacy-action call the same way), so LANDSCAPE_ATTACHMENT_CHUNK_BYTES
+only needs to stay under Landscape's separate (and unrelated) cap of 5
+attachments per script, not the URI length limit.
 """
 import base64
 import json
@@ -217,7 +218,7 @@ def build_script_entry(script_path: Path, meta: dict, attachment_paths: list, ch
 
 
 def main() -> int:
-    chunk_b64_chars = int(os.environ.get("LANDSCAPE_ATTACHMENT_CHUNK_BYTES", 4_000))
+    chunk_b64_chars = int(os.environ.get("LANDSCAPE_ATTACHMENT_CHUNK_BYTES", 500_000))
     # Lets development/test environments share a Landscape account/title
     # namespace with production without their scripts colliding on title —
     # e.g. "DEV-Install Warden" vs "TEST-Install Warden" vs "Install Warden".

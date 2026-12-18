@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Local reverse proxy that works around a bug in
+jansdhillon/terraform-provider-landscape: its generated client sends
+Landscape's legacy HMAC "action API" calls (CreateScript,
+CreateScriptAttachment, etc.) as an HTTP GET with every parameter —
+including base64-encoded script/attachment content — crammed into the
+query string. Past a few KB that trips the Landscape server's own URI
+length limit ("414 Request-URI Too Large"). The reference Python client
+(landscape-api-py3) computes the exact same HMAC signature but sends the
+params as a POST body instead, which has no such limit — confirmed by
+reading both clients' source.
+
+This proxy sits between Terraform and the real Landscape server
+(LANDSCAPE_UPSTREAM_BASE_URL). Any GET request whose query string carries
+the legacy action API's unmistakable markers (action=...&signature=...) is
+reissued as a POST to the same path with that same query string moved into
+the request body — producing a request indistinguishable from what the
+reference Python client sends, since the HMAC signature is computed over
+the logical parameters, not the transport method. Every other request
+(the v2 REST API's normal GETs for list/read, which are not oversized) is
+forwarded unchanged.
+
+Usage:
+  LANDSCAPE_UPSTREAM_BASE_URL=https://landscape.example.org SHIM_PORT=8765 \
+      python3 tools/legacy_action_shim.py
+
+Point LANDSCAPE_BASE_URL at http://127.0.0.1:$SHIM_PORT for the
+"terraform apply" step only — tools/adopt_existing_scripts.py talks to
+Landscape's v2 REST API directly and never hits this bug, so it keeps
+using the real LANDSCAPE_BASE_URL.
+"""
+import http.server
+import os
+import socketserver
+import sys
+import urllib.error
+import urllib.request
+
+UPSTREAM = os.environ["LANDSCAPE_UPSTREAM_BASE_URL"].rstrip("/")
+PORT = int(os.environ.get("SHIM_PORT", "8765"))
+
+# Stripped on both the outgoing request to upstream and the relayed
+# response — framing/connection headers that don't make sense to forward
+# verbatim through a proxy that may change the method or body.
+HOP_BY_HOP = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length",
+}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self._proxy("GET")
+
+    def do_POST(self):
+        self._proxy("POST")
+
+    def _proxy(self, method):
+        path, _, query = self.path.partition("?")
+        body = b""
+        if method == "GET" and "signature=" in query and "action=" in query:
+            # Legacy HMAC action API call — reissue as POST with the query
+            # string moved into the body, exactly like the reference
+            # Python client does.
+            method = "POST"
+            body = query.encode("utf-8")
+            query = ""
+        elif method == "POST":
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length) if length else b""
+
+        url = UPSTREAM + path + (("?" + query) if query else "")
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
+        if method == "POST" and body:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+
+        req = urllib.request.Request(url, data=body or None, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                self._relay(resp.status, resp.getheaders(), resp.read())
+        except urllib.error.HTTPError as e:
+            self._relay(e.code, e.headers.items() if e.headers else [], e.read())
+
+    def _relay(self, status, headers, body):
+        self.send_response(status)
+        for k, v in headers:
+            if k.lower() not in HOP_BY_HOP:
+                self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("shim: " + (fmt % args) + "\n")
+
+
+def main() -> int:
+    with socketserver.ThreadingTCPServer(("127.0.0.1", PORT), Handler) as httpd:
+        print(f"legacy_action_shim listening on 127.0.0.1:{PORT} -> {UPSTREAM}", flush=True)
+        httpd.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
