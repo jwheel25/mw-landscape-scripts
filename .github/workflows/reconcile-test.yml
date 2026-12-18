@@ -96,13 +96,31 @@ jobs:
       # URI length limit for any real script/attachment — see
       # tools/legacy_action_shim.py. Only "terraform apply" below is
       # pointed at this local proxy; every other step still talks to
-      # Landscape directly. Port 8766 (not development's 8765) in case
-      # both run concurrently on the same self-hosted runner.
-      - name: Start legacy action shim
-        id: start_shim
+      # Landscape directly.
+      #
+      # The shim is started, used, and stopped all within this single step
+      # instead of across separate steps: this self-hosted Windows runner
+      # puts each step's process tree in a Job Object that Windows tears
+      # down as soon as the step exits, so a background process started by
+      # an earlier step is already dead by the time the next step runs —
+      # even though it was still listening (and passed its own readiness
+      # check) moments before that earlier step ended.
+      #
+      # -parallelism=1 — the default (10) fires off creates for every
+      # script at once, which the Landscape server rejects outright with
+      # an HTTP/2 GOAWAY (ErrCode=ENHANCE_YOUR_CALM). Even serialized, one
+      # request still occasionally hits the same error — looks like a
+      # per-connection HTTP/2 rate limit on the server side, not a
+      # concurrency problem — so GODEBUG=http2client=0 forces the
+      # provider's Go HTTP client down to HTTP/1.1 entirely, sidestepping
+      # HTTP/2 stream limits altogether.
+      - name: Terraform apply (test), via legacy action shim
         env:
           LANDSCAPE_UPSTREAM_BASE_URL: ${{ steps.landscape_url.outputs.base_url }}
+          LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
+          LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
           SHIM_PORT: "8766"
+          GODEBUG: http2client=0
         run: |
           $proc = Start-Process -FilePath "py" -ArgumentList "tools/legacy_action_shim.py" -PassThru -WindowStyle Hidden -RedirectStandardOutput "shim-stdout.log" -RedirectStandardError "shim-stderr.log"
           $ready = $false
@@ -123,37 +141,21 @@ jobs:
             Get-Content "shim-stderr.log" -ErrorAction SilentlyContinue
             exit 1
           }
-          "shim_pid=$($proc.Id)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "shim_base_url=http://127.0.0.1:8766" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      # -parallelism=1 — the default (10) fires off creates for every
-      # script at once, which the Landscape server rejects outright with
-      # an HTTP/2 GOAWAY (ErrCode=ENHANCE_YOUR_CALM). Even serialized,
-      # one request still occasionally hits the same error — looks like a
-      # per-connection HTTP/2 rate limit on the server side, not a
-      # concurrency problem — so GODEBUG=http2client=0 forces the
-      # provider's Go HTTP client down to HTTP/1.1 entirely, sidestepping
-      # HTTP/2 stream limits altogether.
-      - name: Terraform apply (test)
-        working-directory: terraform
-        env:
-          LANDSCAPE_BASE_URL: ${{ steps.start_shim.outputs.shim_base_url }}
-          LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
-          LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
-          GODEBUG: http2client=0
-        run: terraform apply -auto-approve -parallelism=1
-
-      - name: Show legacy action shim logs
-        if: always()
-        run: |
-          Write-Host "--- shim stdout ---"
-          Get-Content "shim-stdout.log" -ErrorAction SilentlyContinue
-          Write-Host "--- shim stderr ---"
-          Get-Content "shim-stderr.log" -ErrorAction SilentlyContinue
-
-      - name: Stop legacy action shim
-        if: always()
-        run: Stop-Process -Id ${{ steps.start_shim.outputs.shim_pid }} -Force -ErrorAction SilentlyContinue
+          $env:LANDSCAPE_BASE_URL = "http://127.0.0.1:8766"
+          try {
+            Push-Location terraform
+            terraform apply -auto-approve -parallelism=1
+            $applyExit = $LASTEXITCODE
+          } finally {
+            Pop-Location
+            Write-Host "--- shim stdout ---"
+            Get-Content "shim-stdout.log" -ErrorAction SilentlyContinue
+            Write-Host "--- shim stderr ---"
+            Get-Content "shim-stderr.log" -ErrorAction SilentlyContinue
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+          exit $applyExit
 
       - name: Encrypt Terraform state
         if: always()
