@@ -48,7 +48,45 @@ HOP_BY_HOP = {
 }
 
 
+# http.server.BaseHTTPRequestHandler.handle_one_request() hardcodes a
+# 64 KB cap on the request line itself (readline(65537), reject if over
+# 65536) — rejecting the oversized GET this shim exists to fix before our
+# own code ever runs, via Python's own default 414 error page (distinct
+# from the "414 Request-URI Too Large" nginx page Landscape itself would
+# send). Overridden below with a much higher cap, since the Terraform
+# provider sends these oversized GETs straight at this shim's own socket.
+MAX_LINE = 4 * 1024 * 1024
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
+    # Faithful copy of http.server.BaseHTTPRequestHandler.handle_one_request
+    # (CPython 3.12) with only the two line-length literals (65537/65536)
+    # raised to MAX_LINE — parse_request() itself (including its Expect:
+    # 100-continue handling) is untouched, inherited as-is.
+    def handle_one_request(self):
+        try:
+            self.raw_requestline = self.rfile.readline(MAX_LINE + 1)
+            if len(self.raw_requestline) > MAX_LINE:
+                self.requestline = ""
+                self.request_version = ""
+                self.command = ""
+                self.send_error(http.HTTPStatus.REQUEST_URI_TOO_LONG)
+                return
+            if not self.raw_requestline:
+                self.close_connection = True
+                return
+            if not self.parse_request():
+                return
+            mname = "do_" + self.command
+            if not hasattr(self, mname):
+                self.send_error(http.HTTPStatus.NOT_IMPLEMENTED, f"Unsupported method ({self.command!r})")
+                return
+            getattr(self, mname)()
+            self.wfile.flush()
+        except TimeoutError as e:
+            self.log_error("Request timed out: %r", e)
+            self.close_connection = True
+
     def do_GET(self):
         self._proxy("GET")
 
