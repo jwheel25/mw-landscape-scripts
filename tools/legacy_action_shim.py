@@ -58,6 +58,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _proxy(self, method):
         path, _, query = self.path.partition("?")
         body = b""
+        converted = False
         if method == "GET" and "signature=" in query and "action=" in query:
             # Legacy HMAC action API call — reissue as POST with the query
             # string moved into the body, exactly like the reference
@@ -65,13 +66,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             method = "POST"
             body = query.encode("utf-8")
             query = ""
+            converted = True
         elif method == "POST":
             length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(length) if length else b""
 
         url = UPSTREAM + path + (("?" + query) if query else "")
         headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
-        if method == "POST" and body:
+        if converted:
+            # Only for a GET-to-POST conversion — a real POST (e.g. the
+            # provider's JSON login call) already has its own correct
+            # Content-Type, which must pass through untouched.
             headers["Content-Type"] = "application/x-www-form-urlencoded"
 
         req = urllib.request.Request(url, data=body or None, headers=headers, method=method)
