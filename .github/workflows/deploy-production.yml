@@ -107,9 +107,21 @@ jobs:
           SHIM_PORT: "8767"
         run: |
           $proc = Start-Process -FilePath "py" -ArgumentList "tools/legacy_action_shim.py" -PassThru -WindowStyle Hidden -RedirectStandardOutput "shim-stdout.log" -RedirectStandardError "shim-stderr.log"
-          Start-Sleep -Seconds 2
-          if ($proc.HasExited) {
-            Write-Host "--- shim stderr (exited immediately, code $($proc.ExitCode)) ---"
+          $ready = $false
+          for ($i = 0; $i -lt 20; $i++) {
+            if ($proc.HasExited) {
+              Write-Host "--- shim stderr (exited immediately, code $($proc.ExitCode)) ---"
+              Get-Content "shim-stderr.log" -ErrorAction SilentlyContinue
+              exit 1
+            }
+            if (Test-NetConnection -ComputerName 127.0.0.1 -Port 8767 -InformationLevel Quiet -WarningAction SilentlyContinue) {
+              $ready = $true
+              break
+            }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $ready) {
+            Write-Host "--- shim never became reachable on port 8767; stderr so far ---"
             Get-Content "shim-stderr.log" -ErrorAction SilentlyContinue
             exit 1
           }
