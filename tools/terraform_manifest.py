@@ -182,7 +182,7 @@ def wrap_large_code(code: str, script_path: Path, chunk_b64_chars: int) -> tuple
     return wrapper, extra_attachments
 
 
-def build_script_entry(script_path: Path, meta: dict, attachment_paths: list, chunk_b64_chars: int) -> dict:
+def build_script_entry(script_path: Path, meta: dict, attachment_paths: list, chunk_b64_chars: int, title_prefix: str) -> dict:
     attachment_plans = {}
     attachments = []
     for attachment_path in attachment_paths:
@@ -201,7 +201,7 @@ def build_script_entry(script_path: Path, meta: dict, attachment_paths: list, ch
     attachments.extend(extra_attachments)
 
     return {
-        "title": meta["title"],
+        "title": title_prefix + meta["title"],
         "code": code,
         "time_limit": meta.get("time_limit", 300),
         "username": meta.get("username", "root"),
@@ -212,10 +212,14 @@ def build_script_entry(script_path: Path, meta: dict, attachment_paths: list, ch
 
 def main() -> int:
     chunk_b64_chars = int(os.environ.get("LANDSCAPE_ATTACHMENT_CHUNK_BYTES", 500_000))
+    # Lets development/test environments share a Landscape account/title
+    # namespace with production without their scripts colliding on title —
+    # e.g. "DEV-Install Warden" vs "TEST-Install Warden" vs "Install Warden".
+    title_prefix = os.environ.get("SCRIPT_TITLE_PREFIX", "")
 
     scripts = []
     for script_path, meta, attachment_paths in load_scripts():
-        scripts.append(build_script_entry(script_path, meta, attachment_paths, chunk_b64_chars))
+        scripts.append(build_script_entry(script_path, meta, attachment_paths, chunk_b64_chars, title_prefix))
 
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_PATH.write_text(json.dumps({"scripts": scripts}, indent=2))
