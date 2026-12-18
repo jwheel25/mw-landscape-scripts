@@ -1,0 +1,156 @@
+name: Reconcile test Landscape with the repo
+
+# Runs on a schedule (independent of any push) so drift introduced directly
+# in Landscape — a script edited, deleted, or a deleted-from-the-repo
+# script left lingering — gets corrected without anyone pushing a commit.
+# Also runnable by hand via workflow_dispatch. Terraform's own plan/apply
+# diffing is what makes this "reconcile" now — no custom pruning logic.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch: {}
+
+jobs:
+  reconcile-test:
+    # Needed to let this job commit the updated encrypted Terraform state
+    # back to test (see the "Commit updated state" step below). If branch
+    # protection on test blocks direct pushes, the Actions bot needs an
+    # explicit bypass for that rule — see README.md's setup checklist.
+    permissions:
+      contents: write
+    runs-on: self-hosted
+    # Deliberately "development", not a separate "test" environment — test
+    # reuses development's Landscape secrets, just with its own title
+    # prefix and its own Terraform state file (see below).
+    environment: development
+    # Own Terraform state file (test.tfstate.plain) — serialize so a
+    # scheduled run and a push-triggered deploy for test can't apply at
+    # once.
+    concurrency:
+      group: terraform-test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: test
+
+      - name: Install dependencies
+        run: py -m pip install -r tools/requirements.txt
+
+      # SCRIPT_TITLE_PREFIX keeps test's scripts from colliding on title
+      # with development's or production's in the shared Landscape account.
+      - name: Generate Terraform manifest from scripts/
+        env:
+          TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
+          SCRIPT_TITLE_PREFIX: "TEST-"
+        run: py tools/terraform_manifest.py
+
+      # terraform_wrapper: false — the default wrapper is a bash script,
+      # and this runner has no bash on PATH (see the "Commit updated
+      # state" step's comment below); without this, invoking `terraform`
+      # fails with "The operation attempted is not supported".
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Decrypt Terraform state
+        env:
+          TF_STATE_ENCRYPTION_KEY: ${{ secrets.TF_STATE_ENCRYPTION_KEY }}
+        run: py tools/encrypt_state.py decrypt terraform/state/test.tfstate.enc terraform/test.tfstate.plain
+
+      - name: Terraform init
+        working-directory: terraform
+        run: terraform init -backend-config="path=test.tfstate.plain"
+
+      # LANDSCAPE_API_URI (e.g. https://landscape.example.org/api) is the
+      # legacy action-API root the old landscape_sync.py used. This
+      # provider logs in itself via POST {base}/api/login/access-key, so
+      # passing that same URL as LANDSCAPE_BASE_URL double-appends /api
+      # and the login 404s. Strip a trailing /api before handing it over.
+      - name: Resolve Landscape base URL
+        id: landscape_url
+        env:
+          LANDSCAPE_API_URI: ${{ secrets.LANDSCAPE_API_URI }}
+        run: |
+          $base = $env:LANDSCAPE_API_URI -replace '/api/?$', ''
+          "base_url=$base" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      # If a script with this title already exists in Landscape but isn't
+      # tracked in state (lost/stale state, a prior partial apply), the
+      # provider's Create call fails outright with "Script with specified
+      # title is already present." Adds any such script straight into
+      # state first (not via `terraform import` — its ImportState is
+      # broken for this resource's Int64 id, see
+      # tools/adopt_existing_scripts.py), so apply updates it in place
+      # instead of erroring.
+      - name: Adopt pre-existing scripts into Terraform state
+        env:
+          LANDSCAPE_BASE_URL: ${{ steps.landscape_url.outputs.base_url }}
+          LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
+          LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
+          TF_STATE_FILE: test.tfstate.plain
+        run: py tools/adopt_existing_scripts.py
+
+      # -parallelism=1 — the default (10) fires off creates for every
+      # script at once, which the Landscape server rejects outright with
+      # an HTTP/2 GOAWAY (ErrCode=ENHANCE_YOUR_CALM). Even serialized,
+      # one request still occasionally hits the same error — looks like a
+      # per-connection HTTP/2 rate limit on the server side, not a
+      # concurrency problem — so GODEBUG=http2client=0 forces the
+      # provider's Go HTTP client down to HTTP/1.1 entirely, sidestepping
+      # HTTP/2 stream limits altogether.
+      - name: Terraform apply (test)
+        working-directory: terraform
+        env:
+          LANDSCAPE_BASE_URL: ${{ steps.landscape_url.outputs.base_url }}
+          LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
+          LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
+          GODEBUG: http2client=0
+        run: terraform apply -auto-approve -parallelism=1
+
+      - name: Encrypt Terraform state
+        if: always()
+        env:
+          TF_STATE_ENCRYPTION_KEY: ${{ secrets.TF_STATE_ENCRYPTION_KEY }}
+        run: py tools/encrypt_state.py encrypt terraform/test.tfstate.plain terraform/state/test.tfstate.enc
+
+      # Only commits if the encrypted state actually changed. Uses the
+      # GitHub REST API (via actions/github-script's bundled Node.js)
+      # instead of the git CLI — this runner has neither git nor bash on
+      # PATH (actions/checkout works without git by falling back to
+      # downloading a tarball via the API).
+      - name: Commit updated state
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = 'terraform/state/test.tfstate.enc';
+            const branch = 'test';
+            const content = fs.readFileSync(path);
+
+            let sha;
+            try {
+              const { data } = await github.rest.repos.getContent({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                path,
+                ref: branch,
+              });
+              sha = data.sha;
+              if (Buffer.from(data.content, 'base64').equals(content)) {
+                core.info('State unchanged — skipping commit.');
+                return;
+              }
+            } catch (err) {
+              if (err.status !== 404) throw err;
+            }
+
+            await github.rest.repos.createOrUpdateFileContents({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              path,
+              message: 'Update test Terraform state [skip ci]',
+              content: content.toString('base64'),
+              sha,
+              branch,
+            });

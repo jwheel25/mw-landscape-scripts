@@ -38,9 +38,13 @@ jobs:
       # Generates terraform/.generated/manifest.json from scripts/ — never
       # committed, since its "code" fields already have real secrets (e.g.
       # TENABLE_LINKING_KEY) substituted in. See tools/terraform_manifest.py.
+      # SCRIPT_TITLE_PREFIX keeps development's scripts from colliding on
+      # title with test's or production's in the shared Landscape account
+      # (see tools/terraform_manifest.py).
       - name: Generate Terraform manifest from scripts/
         env:
           TENABLE_LINKING_KEY: ${{ secrets.TENABLE_LINKING_KEY }}
+          SCRIPT_TITLE_PREFIX: "DEV-"
         run: py tools/terraform_manifest.py
 
       # terraform_wrapper: false — the default wrapper is a bash script,
