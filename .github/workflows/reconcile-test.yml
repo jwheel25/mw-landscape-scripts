@@ -104,8 +104,13 @@ jobs:
           LANDSCAPE_UPSTREAM_BASE_URL: ${{ steps.landscape_url.outputs.base_url }}
           SHIM_PORT: "8766"
         run: |
-          $proc = Start-Process -FilePath "py" -ArgumentList "tools/legacy_action_shim.py" -PassThru -WindowStyle Hidden
+          $proc = Start-Process -FilePath "py" -ArgumentList "tools/legacy_action_shim.py" -PassThru -WindowStyle Hidden -RedirectStandardOutput "shim-stdout.log" -RedirectStandardError "shim-stderr.log"
           Start-Sleep -Seconds 2
+          if ($proc.HasExited) {
+            Write-Host "--- shim stderr (exited immediately, code $($proc.ExitCode)) ---"
+            Get-Content "shim-stderr.log" -ErrorAction SilentlyContinue
+            exit 1
+          }
           "shim_pid=$($proc.Id)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "shim_base_url=http://127.0.0.1:8766" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
@@ -125,6 +130,14 @@ jobs:
           LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
           GODEBUG: http2client=0
         run: terraform apply -auto-approve -parallelism=1
+
+      - name: Show legacy action shim logs
+        if: always()
+        run: |
+          Write-Host "--- shim stdout ---"
+          Get-Content "shim-stdout.log" -ErrorAction SilentlyContinue
+          Write-Host "--- shim stderr ---"
+          Get-Content "shim-stderr.log" -ErrorAction SilentlyContinue
 
       - name: Stop legacy action shim
         if: always()

@@ -109,6 +109,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(length) if length else b""
 
+        sys.stderr.write(
+            f"shim: incoming {self.command} path={path!r} query_len={len(query)} "
+            f"converted_to_post={converted}\n"
+        )
+
         url = UPSTREAM + path + (("?" + query) if query else "")
         headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
         if converted:
@@ -123,6 +128,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._relay(resp.status, resp.getheaders(), resp.read())
         except urllib.error.HTTPError as e:
             self._relay(e.code, e.headers.items() if e.headers else [], e.read())
+        except Exception as e:
+            sys.stderr.write(f"shim: upstream request failed: {e!r}\n")
+            self._relay(502, [], f"shim upstream error: {e!r}".encode())
 
     def _relay(self, status, headers, body):
         self.send_response(status)
