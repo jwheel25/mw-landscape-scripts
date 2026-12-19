@@ -90,7 +90,10 @@ HOP_BY_HOP = {
 # from the "414 Request-URI Too Large" nginx page Landscape itself would
 # send). Overridden below with a much higher cap, since the Terraform
 # provider sends these oversized GETs straight at this shim's own socket.
-MAX_LINE = 4 * 1024 * 1024
+# Headroom above LANDSCAPE_ATTACHMENT_CHUNK_BYTES's default (5,000,000,
+# see tools/terraform_manifest.py) plus URL-encoding inflation (base64's
+# "+"/"/"/"=" become 3 bytes each) and the other query params.
+MAX_LINE = 8 * 1024 * 1024
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

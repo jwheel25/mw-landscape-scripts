@@ -45,6 +45,18 @@ works around that at the transport layer instead (fixing this and every
 other legacy-action call the same way), so LANDSCAPE_ATTACHMENT_CHUNK_BYTES
 only needs to stay under Landscape's separate (and unrelated) cap of 5
 attachments per script, not the URI length limit.
+
+Chunking itself turned out to be actively costly, not just unnecessary,
+once the shim fix made it safe to raise the chunk size: a `terraform
+apply` that gave install-absolute.tar.gz and install-warden.tar.gz 3-4
+attachments each spent ~18.5 minutes stalled before each attachment
+past the first one on the same script — every actual HTTP round trip in
+the shim's own logs completed in under a millisecond, so the delay sits
+somewhere between the provider/Landscape server, not in transport —
+while scripts with a single attachment had no such stall at all. The
+default below keeps every file we currently ship to exactly one
+attachment; ATTACHMENT_MAX_PARTS still guards against a single file ever
+growing past what one piece can hold.
 """
 import base64
 import json
@@ -218,7 +230,7 @@ def build_script_entry(script_path: Path, meta: dict, attachment_paths: list, ch
 
 
 def main() -> int:
-    chunk_b64_chars = int(os.environ.get("LANDSCAPE_ATTACHMENT_CHUNK_BYTES", 500_000))
+    chunk_b64_chars = int(os.environ.get("LANDSCAPE_ATTACHMENT_CHUNK_BYTES", 5_000_000))
     # Lets development/test environments share a Landscape account/title
     # namespace with production without their scripts colliding on title —
     # e.g. "DEV-Install Warden" vs "TEST-Install Warden" vs "Install Warden".
