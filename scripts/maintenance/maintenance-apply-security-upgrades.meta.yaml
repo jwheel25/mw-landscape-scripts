@@ -1,0 +1,8 @@
+title: "Apply Security Updates"
+description: >
+  Installs security-only package upgrades via unattended-upgrade. Scheduled
+  daily by the "Upgrades | Security Only" script profile — see
+  script-profiles/README.md. Not meant to be run ad hoc, but safe to.
+time_limit: 1800
+username: root
+enabled: true

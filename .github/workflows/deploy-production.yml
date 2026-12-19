@@ -51,6 +51,13 @@ jobs:
       - name: Generate Terraform manifest from reboot-profiles/
         run: py tools/reboot_profiles_manifest.py
 
+      # Generates terraform/.generated/script_profiles.json from
+      # script-profiles/ — see tools/script_profiles_manifest.py and
+      # script-profiles/README.md. No SCRIPT_TITLE_PREFIX here, same as
+      # the other manifest steps above.
+      - name: Generate Terraform manifest from script-profiles/
+        run: py tools/script_profiles_manifest.py
+
       # terraform_wrapper: false — the default wrapper is a bash script,
       # and this runner has no bash on PATH (see the "Commit updated
       # state" step's comment below); without this, invoking `terraform`
