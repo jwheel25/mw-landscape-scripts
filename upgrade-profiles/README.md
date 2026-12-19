@@ -1,10 +1,13 @@
-# Script profiles
+# Upgrade profiles
 
-Each `*.yaml` file here schedules an existing script from `scripts/` to run automatically —
-Landscape's `landscape_script_profile` resource (a native resource in
-`jansdhillon/terraform-provider-landscape`, unlike reboot profiles — see
-`../reboot-profiles/README.md`). `tools/script_profiles_manifest.py` reads every file here and
-writes `terraform/.generated/script_profiles.json`, which `terraform/script_profiles.tf` applies.
+Each `*.yaml` file here declares one recurring upgrade schedule — e.g. "apply security patches
+daily." Landscape has no dedicated "upgrade profile" API or Terraform resource (its only
+upgrade-related REST endpoint, Package Change Plans, is a one-shot create-then-execute action,
+not a recurring config); the mechanism underneath is Landscape's generic `landscape_script_profile`
+resource (a native resource in `jansdhillon/terraform-provider-landscape`, unlike reboot profiles —
+see `../reboot-profiles/README.md`) scheduling a script from `scripts/` that does the actual
+upgrade work. `tools/upgrade_profiles_manifest.py` reads every file here and writes
+`terraform/.generated/upgrade_profiles.json`, which `terraform/upgrade_profiles.tf` applies.
 
 Fields:
 

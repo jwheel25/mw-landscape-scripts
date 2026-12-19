@@ -6,6 +6,6 @@ all_computers: true
 trigger:
   type: recurring
   # 12:00 noon CST (UTC-6, standard time — not adjusted for daylight
-  # saving) = 18:00 UTC daily. See script-profiles/README.md for the
+  # saving) = 18:00 UTC daily. See upgrade-profiles/README.md for the
   # caveat that this cron is assumed, not confirmed, to run in UTC.
   interval: "0 18 * * *"

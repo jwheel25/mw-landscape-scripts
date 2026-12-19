@@ -8,7 +8,7 @@ output "reboot_profile_ids" {
   value       = { for title, p in restapi_object.reboot_profile : title => jsondecode(p.api_response).id }
 }
 
-output "script_profile_ids" {
-  description = "Landscape script profile IDs by title — mainly for debugging `terraform plan` diffs."
-  value       = { for title, p in landscape_script_profile.this : title => p.id }
+output "upgrade_profile_ids" {
+  description = "Landscape upgrade (script) profile IDs by title — mainly for debugging `terraform plan` diffs."
+  value       = { for title, p in landscape_script_profile.upgrade : title => p.id }
 }

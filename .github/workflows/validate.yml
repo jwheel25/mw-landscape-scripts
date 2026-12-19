@@ -64,10 +64,10 @@ jobs:
       - name: Generate Terraform manifest from reboot-profiles/
         run: python3 tools/reboot_profiles_manifest.py
 
-      # Same reason again — script_profiles.tf reads
-      # terraform/.generated/script_profiles.json via file().
-      - name: Generate Terraform manifest from script-profiles/
-        run: python3 tools/script_profiles_manifest.py
+      # Same reason again — upgrade_profiles.tf reads
+      # terraform/.generated/upgrade_profiles.json via file().
+      - name: Generate Terraform manifest from upgrade-profiles/
+        run: python3 tools/upgrade_profiles_manifest.py
 
       - uses: hashicorp/setup-terraform@v3
 

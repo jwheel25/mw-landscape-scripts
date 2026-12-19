@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Generate terraform/.generated/script_profiles.json from script-profiles/
+"""Generate terraform/.generated/upgrade_profiles.json from upgrade-profiles/
 for Terraform to consume via jsondecode(file(...)) — see
-terraform/script_profiles.tf.
+terraform/upgrade_profiles.tf.
 
-Run from the repo root: python3 tools/script_profiles_manifest.py
+Run from the repo root: python3 tools/upgrade_profiles_manifest.py
 
 Like reboot-profiles/ (tools/reboot_profiles_manifest.py), carries no
 secrets, so nothing here needs to stay out of git — this exists only to
@@ -19,8 +19,8 @@ from pathlib import Path
 
 import yaml
 
-PROFILES_DIR = Path(__file__).resolve().parent.parent / "script-profiles"
-OUTPUT_PATH = Path(__file__).resolve().parent.parent / "terraform" / ".generated" / "script_profiles.json"
+PROFILES_DIR = Path(__file__).resolve().parent.parent / "upgrade-profiles"
+OUTPUT_PATH = Path(__file__).resolve().parent.parent / "terraform" / ".generated" / "upgrade_profiles.json"
 
 DEFAULTS = {
     "all_computers": False,
@@ -64,7 +64,7 @@ def main() -> int:
 
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_PATH.write_text(json.dumps({"profiles": profiles}, indent=2))
-    print(f"wrote {OUTPUT_PATH} ({len(profiles)} script profile(s))")
+    print(f"wrote {OUTPUT_PATH} ({len(profiles)} upgrade profile(s))")
     return 0
 
 
