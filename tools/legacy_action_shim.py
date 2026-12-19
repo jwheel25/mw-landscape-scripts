@@ -1,23 +1,36 @@
 #!/usr/bin/env python3
 """Local reverse proxy that works around a bug in
-jansdhillon/terraform-provider-landscape: its generated client sends
-Landscape's legacy HMAC "action API" calls (CreateScript,
-CreateScriptAttachment, etc.) as an HTTP GET with every parameter —
+jansdhillon/terraform-provider-landscape: its generated client
+(landscape-go-api-client's client.gen.go) sends Landscape's legacy "action
+API" calls (CreateScript, CreateScriptAttachment, etc.) as an HTTP GET to
+"/api/?action=<Name>&version=2011-08-01&..." with every parameter —
 including base64-encoded script/attachment content — crammed into the
-query string. Past a few KB that trips the Landscape server's own URI
-length limit ("414 Request-URI Too Large"). The reference Python client
-(landscape-api-py3) computes the exact same HMAC signature but sends the
-params as a POST body instead, which has no such limit — confirmed by
-reading both clients' source.
+query string via url.Values.Encode(), no matter how large. Past a few KB
+that trips the Landscape server's own URI length limit ("414
+Request-URI Too Large"). The reference Python client (landscape-api-py3)
+sends the exact same logical parameters as a POST body instead, which has
+no such limit — confirmed by reading both clients' source.
+
+Earlier versions of this shim also required a "signature=" query
+parameter before converting, on the assumption the legacy API used
+HMAC query signing like the Python client's docstrings describe. It
+doesn't, here: this provider authenticates with a JWT Bearer header
+(see client/client.go's authEditor), the same for every call, legacy or
+v2. That condition never matched anything, so the conversion below never
+actually ran for any request — script creates only ever "worked" by
+being small enough to fit under Landscape's raw URI limit as plain,
+unconverted GETs; attachments are not, and got a genuine unconverted 414
+from the real server. "action=" alone, which only ever appears on these
+legacy calls (the v2 REST API's clean paths never have it), is both
+necessary and sufficient to detect them.
 
 This proxy sits between Terraform and the real Landscape server
 (LANDSCAPE_UPSTREAM_BASE_URL). Any GET request whose query string carries
-the legacy action API's unmistakable markers (action=...&signature=...) is
-reissued as a POST to the same path with that same query string moved into
-the request body — producing a request indistinguishable from what the
-reference Python client sends, since the HMAC signature is computed over
-the logical parameters, not the transport method. Every other request
-(the v2 REST API's normal GETs for list/read, which are not oversized) is
+the legacy action API's unmistakable marker (action=...) is reissued as a
+POST to the same path with that same query string moved into the request
+body — producing a request indistinguishable from what the reference
+Python client sends. Every other request (the v2 REST API's normal GETs
+for list/read, which are not oversized and never have "action=") is
 forwarded unchanged.
 
 Usage:
@@ -33,8 +46,30 @@ import http.server
 import os
 import socketserver
 import sys
+import threading
+import traceback
 import urllib.error
 import urllib.request
+
+
+def _log(msg: str) -> None:
+    sys.stderr.write(msg if msg.endswith("\n") else msg + "\n")
+    sys.stderr.flush()
+
+
+# Any exception a request-handling thread doesn't catch itself would
+# otherwise only go to the *original* sys.stderr captured when the
+# threading module loaded — not necessarily flushed/visible in the
+# redirected log file CI reads back after killing this process. Route it
+# through the same explicit, flushed logger as everything else.
+def _log_thread_exception(args):
+    _log(
+        "shim: UNCAUGHT exception in "
+        f"{args.thread.name}: {''.join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))}"
+    )
+
+
+threading.excepthook = _log_thread_exception
 
 UPSTREAM = os.environ["LANDSCAPE_UPSTREAM_BASE_URL"].rstrip("/")
 PORT = int(os.environ.get("SHIM_PORT", "8765"))
@@ -59,10 +94,11 @@ MAX_LINE = 4 * 1024 * 1024
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    # Faithful copy of http.server.BaseHTTPRequestHandler.handle_one_request
-    # (CPython 3.12) with only the two line-length literals (65537/65536)
-    # raised to MAX_LINE — parse_request() itself (including its Expect:
-    # 100-continue handling) is untouched, inherited as-is.
+    # Based on http.server.BaseHTTPRequestHandler.handle_one_request()
+    # (CPython 3.12): the two line-length literals (65537/65536) are
+    # raised to MAX_LINE, and a catch-all logging except clause is added
+    # below — parse_request() itself (including its Expect: 100-continue
+    # handling) is untouched, inherited as-is.
     def handle_one_request(self):
         try:
             self.raw_requestline = self.rfile.readline(MAX_LINE + 1)
@@ -70,6 +106,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.requestline = ""
                 self.request_version = ""
                 self.command = ""
+                _log(f"shim: request line exceeded MAX_LINE ({len(self.raw_requestline)} bytes read)")
                 self.send_error(http.HTTPStatus.REQUEST_URI_TOO_LONG)
                 return
             if not self.raw_requestline:
@@ -86,6 +123,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except TimeoutError as e:
             self.log_error("Request timed out: %r", e)
             self.close_connection = True
+        except Exception:
+            # Anything else (a bug in _proxy, a broken-pipe write, etc.)
+            # would otherwise propagate up to socketserver and only
+            # surface via the thread excepthook above — log it here too,
+            # with the request line that triggered it, before re-raising.
+            _log(f"shim: exception handling {self.raw_requestline!r}: {traceback.format_exc()}")
+            raise
 
     def do_GET(self):
         self._proxy("GET")
@@ -94,11 +138,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._proxy("POST")
 
     def _proxy(self, method):
+        # Logged before anything else that could fail (query-length check,
+        # conversion, the upstream call itself) — so a request that reaches
+        # this method always leaves at least this one line in the log,
+        # even if something downstream throws.
+        _log(
+            f"shim: incoming {self.command} path={self.path.partition('?')[0]!r} "
+            f"raw_request_line_len={len(self.raw_requestline)} "
+            f"content_length_header={self.headers.get('Content-Length')!r}"
+        )
+
         path, _, query = self.path.partition("?")
         body = b""
         converted = False
-        if method == "GET" and "signature=" in query and "action=" in query:
-            # Legacy HMAC action API call — reissue as POST with the query
+        if method == "GET" and "action=" in query:
+            # Legacy action API call — reissue as POST with the query
             # string moved into the body, exactly like the reference
             # Python client does.
             method = "POST"
@@ -109,9 +163,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(length) if length else b""
 
-        sys.stderr.write(
-            f"shim: incoming {self.command} path={path!r} query_len={len(query)} "
-            f"converted_to_post={converted}\n"
+        _log(
+            f"shim: routing path={path!r} query_len={len(query)} body_len={len(body)} "
+            f"converted_to_post={converted}"
         )
 
         url = UPSTREAM + path + (("?" + query) if query else "")
@@ -125,11 +179,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         req = urllib.request.Request(url, data=body or None, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=120) as resp:
-                self._relay(resp.status, resp.getheaders(), resp.read())
+                resp_body = resp.read()
+                _log(f"shim: upstream responded {resp.status} ({len(resp_body)} bytes)")
+                self._relay(resp.status, resp.getheaders(), resp_body)
         except urllib.error.HTTPError as e:
-            self._relay(e.code, e.headers.items() if e.headers else [], e.read())
+            resp_body = e.read()
+            _log(f"shim: upstream responded {e.code} ({len(resp_body)} bytes): {resp_body[:500]!r}")
+            self._relay(e.code, e.headers.items() if e.headers else [], resp_body)
         except Exception as e:
-            sys.stderr.write(f"shim: upstream request failed: {e!r}\n")
+            _log(f"shim: upstream request failed: {e!r}")
             self._relay(502, [], f"shim upstream error: {e!r}".encode())
 
     def _relay(self, status, headers, body):
@@ -142,7 +200,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("shim: " + (fmt % args) + "\n")
+        _log("shim: " + (fmt % args))
 
 
 def main() -> int:
