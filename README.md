@@ -51,7 +51,21 @@ GitHub is meant to be the single source of truth. This is Terraform-managed
 [`jansdhillon/landscape`](https://registry.terraform.io/providers/jansdhillon/landscape)
 provider): every script in `scripts/` becomes a `landscape_script_v2`
 resource, so `terraform apply`'s own plan/diff is what reconciles reality to
-the repo — there's no custom pruning logic to maintain. Besides deploying on
+the repo — there's no custom pruning logic to maintain.
+
+Landscape features with no dedicated resource in that provider (currently:
+reboot profiles — see [reboot-profiles/README.md](reboot-profiles/README.md))
+are managed the same declarative way, but through the generic
+[`Mastercard/restapi`](https://registry.terraform.io/providers/Mastercard/restapi)
+provider against Landscape's own v2 REST API directly
+(`terraform/reboot_profiles.tf`), using a bearer token `tools/landscape_login.py`
+obtains in CI. Anything Landscape exposes a stable, idempotent REST
+endpoint for can be added the same way; one-shot/imperative things (e.g.
+Package Change Plans, Landscape's API for ad-hoc package upgrades — not a
+persistent config, so it doesn't fit Terraform's create/read/update/delete
+model) can't.
+
+Besides deploying on
 push, **`reconcile.yml`** runs on a schedule (every 30 minutes by default)
 so drift introduced *directly in Landscape* — someone edits a script by
 hand, deletes one, or deletes an attachment — gets corrected without

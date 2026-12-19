@@ -50,6 +50,15 @@ jobs:
           SCRIPT_TITLE_PREFIX: "TEST-"
         run: py tools/terraform_manifest.py
 
+      # Generates terraform/.generated/reboot_profiles.json from
+      # reboot-profiles/ — see tools/reboot_profiles_manifest.py and
+      # reboot-profiles/README.md. Reuses the same SCRIPT_TITLE_PREFIX as
+      # the scripts manifest step above, for the same reason.
+      - name: Generate Terraform manifest from reboot-profiles/
+        env:
+          SCRIPT_TITLE_PREFIX: "TEST-"
+        run: py tools/reboot_profiles_manifest.py
+
       # terraform_wrapper: false — the default wrapper is a bash script,
       # and this runner has no bash on PATH (see the "Commit updated
       # state" step's comment below); without this, invoking `terraform`
@@ -82,6 +91,24 @@ jobs:
         run: |
           $base = $env:LANDSCAPE_API_URI -replace '/api/?$', ''
           "base_url=$base" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      # Obtains a bearer token for the generic `restapi` provider (see
+      # terraform/provider.tf, terraform/reboot_profiles.tf) — that
+      # provider has no Landscape-specific login logic of its own, unlike
+      # the `landscape` provider. Masked explicitly since it's not a
+      # declared `secrets.*` value, so the runner won't redact it on its
+      # own.
+      - name: Get Landscape API token
+        id: landscape_token
+        env:
+          LANDSCAPE_BASE_URL: ${{ steps.landscape_url.outputs.base_url }}
+          LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
+          LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
+        run: |
+          $token = py tools/landscape_login.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "::add-mask::$token"
+          "token=$token" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       # If a script with this title already exists in Landscape but isn't
       # tracked in state (lost/stale state, a prior partial apply), the
@@ -128,6 +155,8 @@ jobs:
           LANDSCAPE_UPSTREAM_BASE_URL: ${{ steps.landscape_url.outputs.base_url }}
           LANDSCAPE_ACCESS_KEY: ${{ secrets.LANDSCAPE_API_KEY }}
           LANDSCAPE_SECRET_KEY: ${{ secrets.LANDSCAPE_API_SECRET }}
+          TF_VAR_landscape_base_url: ${{ steps.landscape_url.outputs.base_url }}
+          TF_VAR_landscape_token: ${{ steps.landscape_token.outputs.token }}
           SHIM_PORT: "8766"
           GODEBUG: http2client=0
         run: |
