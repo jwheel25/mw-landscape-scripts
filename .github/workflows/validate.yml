@@ -59,6 +59,11 @@ jobs:
           TENABLE_LINKING_KEY: validate-placeholder
         run: python3 tools/terraform_manifest.py
 
+      # Same reason as the scripts manifest step above — reboot_profiles.tf
+      # reads terraform/.generated/reboot_profiles.json via file().
+      - name: Generate Terraform manifest from reboot-profiles/
+        run: python3 tools/reboot_profiles_manifest.py
+
       - uses: hashicorp/setup-terraform@v3
 
       - name: Terraform fmt
